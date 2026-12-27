@@ -11,9 +11,9 @@
 use crate::fasthash::{map_with_capacity, FastMap};
 use crate::invariants::MeshInvariants;
 use crate::math::{Aabb, Vec3};
-use crate::mesh::PolyMesh;
+use crate::mesh::{Material, PolyMesh};
 use crate::sdf_blend::{combine_sdf, SdfMesh, SmoothBoolOp, MANIFOLD_MASK};
-use smallvec::smallvec;
+use smallvec::{smallvec, SmallVec};
 use std::sync::Arc;
 
 /// Cells along a side of the finest octree block.
@@ -46,6 +46,9 @@ struct Operand {
 /// The blended field. Operand 0 is the base solid.
 struct Field {
     operands: Vec<Operand>,
+    /// Gap up to which an operand still counts near the surface though the blend ignores it,
+    /// because its colour reaches there; `0.0` without colour mixing.
+    colour_gap: f64,
 }
 
 impl Field {
@@ -78,7 +81,7 @@ impl Field {
             }
             // Both distances move by at most `reach` in the block, so beyond this gap the blend
             // is a plain min or max with the same winner throughout.
-            let decided = o.k + 2.0 * reach;
+            let decided = o.k.max(self.colour_gap) + 2.0 * reach;
             // How far the running solid wins over the operand; negative when the operand wins.
             let lead = match o.op {
                 SmoothBoolOp::Union => d - value,
@@ -110,6 +113,42 @@ impl Field {
         }
         best.1
     }
+
+    /// Colour at `p`: every operand no more than `width` further away than the nearest one, the
+    /// nearer the more. Alpha is left at 1, since the material keeps its own.
+    fn mixed_colour(&self, p: Vec3, active: &[u32], width: f64, colours: &[[f32; 4]]) -> [f32; 4] {
+        let dist: SmallVec<[(f64, u32); 16]> = active
+            .iter()
+            .map(|&oi| (self.operands[oi as usize].sdf.unsigned_dist(p), oi))
+            .collect();
+        let nearest = dist.iter().fold(f64::INFINITY, |m, d| m.min(d.0));
+        let mut sum = [0.0f64; 3];
+        let mut total = 0.0;
+        for &(d, oi) in &dist {
+            let w = (1.0 - (d - nearest) / width).max(0.0).powi(2);
+            total += w;
+            for (s, c) in sum.iter_mut().zip(colours[oi as usize]) {
+                *s += w * f64::from(c);
+            }
+        }
+        let [r, g, b] = sum.map(|s| (s / total) as f32);
+        [r, g, b, 1.0]
+    }
+}
+
+/// Whether two materials look alike apart from their colour.
+fn same_finish(a: &Material, b: &Material) -> bool {
+    a.color[3] == b.color[3]
+        && a.metallic == b.metallic
+        && a.roughness == b.roughness
+        && a.emissive == b.emissive
+        && a.emissive_strength == b.emissive_strength
+        && a.transmission == b.transmission
+        && a.ior == b.ior
+        && a.double_sided == b.double_sided
+        && [a, b]
+            .iter()
+            .all(|m| m.base_color_tex.is_none() && m.emissive_tex.is_none())
 }
 
 struct Block {
@@ -204,18 +243,27 @@ impl SignGrid {
 ///
 /// - `voxel_size`: grid spacing of the mesh; `0.0` uses 1/128 of the longest axis. A size too
 ///   fine for the grid or for `max_faces` (`0` = no limit) is an error, never coarsened silently.
+/// - `colour_width`: distance over which the steps' colours run into each other, written as
+///   per-corner colours. `0.0` gives each face the material of its nearest step, so a border
+///   between two colours follows the cells in steps.
 /// - Returns a watertight, zero-non-manifold `PolyMesh`.
 ///
 /// # Errors
-/// Returns an error if a radius or `voxel_size` is negative or not finite, a mesh is empty, the
+/// Returns an error if a radius, `voxel_size` or `colour_width` is negative or not finite, a mesh is empty, the
 /// grid or face budget is exceeded, or the blend leaves nothing solid.
 pub fn smooth_blend(
     base: &PolyMesh,
     steps: &[BlendStep],
     voxel_size: f64,
+    colour_width: f64,
     max_faces: usize,
     op_id: u32,
 ) -> Result<PolyMesh, String> {
+    if !colour_width.is_finite() || colour_width < 0.0 {
+        return Err(format!(
+            "smooth blend: color_width must be finite and >= 0 (got {colour_width})"
+        ));
+    }
     if !voxel_size.is_finite() || voxel_size < 0.0 {
         return Err(format!(
             "smooth blend: voxel_size must be finite and >= 0 (got {voxel_size})"
@@ -250,7 +298,13 @@ pub fn smooth_blend(
         out.materials.extend(mesh.materials.iter().cloned());
         operands.push(Operand { sdf, op, k, mat });
     }
-    let field = Field { operands };
+    let first = out.materials.first().map(|m| m.color);
+    let mix_colours = colour_width > 0.0 && out.materials.iter().any(|m| Some(m.color) != first);
+    let field = Field {
+        operands,
+        // On the surface the nearest operand can itself be `bulge` away.
+        colour_gap: if mix_colours { colour_width + bulge } else { 0.0 },
+    };
 
     let size = bounds.size();
     let max_axis = size.x.max(size.y).max(size.z);
@@ -510,6 +564,33 @@ pub fn smooth_blend(
     for (&(_, q), mat) in quads.iter().zip(mats) {
         let fi = out.add_face(smallvec![q[0], q[1], q[2], q[3]], op_id, Some("smooth"));
         out.faces[fi].mat_id = mat;
+    }
+    if mix_colours {
+        // The corners carry the colour, so the materials turn white, and those left alike become one.
+        let colours: Vec<[f32; 4]> = field
+            .operands
+            .iter()
+            .map(|o| out.materials[usize::from(o.mat.unwrap_or(0))].color)
+            .collect();
+        let at: Vec<(usize, Vec3)> = cells.iter().copied().zip(verts.iter().copied()).collect();
+        let mixed = par_map(&at, |&(cell, p)| {
+            field.mixed_colour(p, active_of(cell), colour_width, &colours)
+        });
+        for m in &mut out.materials {
+            m.color = [1.0, 1.0, 1.0, m.color[3]];
+        }
+        let alike: Vec<u16> = (0..out.materials.len())
+            .map(|i| {
+                (0..i)
+                    .find(|&j| same_finish(&out.materials[i], &out.materials[j]))
+                    .unwrap_or(i) as u16
+            })
+            .collect();
+        // Vertices were added in the order of `cells`.
+        for f in &mut out.faces {
+            f.mat_id = alike[usize::from(f.mat_id)];
+            f.colors = f.verts.iter().map(|&v| mixed[v]).collect();
+        }
     }
     if out.faces.is_empty() {
         return Err("smooth blend: nothing solid is left at this voxel_size".into());

@@ -2,7 +2,7 @@
 
 use sculta_core::invariants::MeshInvariants;
 use sculta_core::math::Vec3;
-use sculta_core::mesh::PolyMesh;
+use sculta_core::mesh::{Material, PolyMesh};
 use sculta_core::primitives::{make_box, make_sphere};
 use sculta_core::{smooth_blend, smooth_boolean, BlendStep, SmoothBoolOp};
 use std::sync::Arc;
@@ -32,7 +32,7 @@ fn assert_solid(m: &PolyMesh, what: &str) -> MeshInvariants {
 
 #[test]
 fn no_steps_reproduces_the_base() {
-    let out = smooth_blend(&ball(1.0, Vec3::ZERO), &[], 0.04, 0, 2).unwrap();
+    let out = smooth_blend(&ball(1.0, Vec3::ZERO), &[], 0.04, 0.0, 0, 2).unwrap();
     assert_solid(&out, "ball");
     for v in &out.verts {
         assert!(
@@ -53,7 +53,7 @@ fn one_step_agrees_with_smooth_boolean() {
         SmoothBoolOp::Intersection,
     ] {
         let old = assert_solid(&smooth_boolean(&a, &b, op, 0.2, 0.05, 3).unwrap(), "old");
-        let new = smooth_blend(&a, &[step(op, b.clone(), 0.2)], 0.05, 0, 3).unwrap();
+        let new = smooth_blend(&a, &[step(op, b.clone(), 0.2)], 0.05, 0.0, 0, 3).unwrap();
         let new = assert_solid(&new, "new");
         let gap = (old.signed_volume - new.signed_volume).abs() / old.signed_volume;
         assert!(
@@ -82,7 +82,7 @@ fn later_steps_do_not_soften_earlier_detail() {
             0.5,
         ));
     }
-    let out = smooth_blend(&base, &steps, 0.08, 0, 2).unwrap();
+    let out = smooth_blend(&base, &steps, 0.08, 0.0, 0, 2).unwrap();
     assert_solid(&out, "bumps");
     let top = out.verts.iter().fold(f64::MIN, |m, v| m.max(v.z));
     assert!((top - 10.4).abs() < 0.03, "bump top at {top}");
@@ -91,9 +91,9 @@ fn later_steps_do_not_soften_earlier_detail() {
 #[test]
 fn too_fine_is_refused_not_coarsened() {
     let a = ball(1.0, Vec3::ZERO);
-    let e = smooth_blend(&a, &[], 0.001, 0, 2).unwrap_err();
+    let e = smooth_blend(&a, &[], 0.001, 0.0, 0, 2).unwrap_err();
     assert!(e.contains("use at least"), "{e}");
-    let e = smooth_blend(&a, &[], 0.02, 1000, 2).unwrap_err();
+    let e = smooth_blend(&a, &[], 0.02, 0.0, 1000, 2).unwrap_err();
     assert!(e.contains("max_faces_per_part (1000)"), "{e}");
     let suggested: f64 = e
         .split("use about ")
@@ -102,7 +102,7 @@ fn too_fine_is_refused_not_coarsened() {
         .and_then(|s| s.parse().ok())
         .unwrap();
     assert!(
-        smooth_blend(&a, &[], suggested, 1000, 2)
+        smooth_blend(&a, &[], suggested, 0.0, 1000, 2)
             .unwrap()
             .faces
             .len()
@@ -113,18 +113,19 @@ fn too_fine_is_refused_not_coarsened() {
 #[test]
 fn bad_input_is_refused() {
     let a = ball(1.0, Vec3::ZERO);
-    assert!(smooth_blend(&a, &[], f64::NAN, 0, 2).is_err());
-    assert!(smooth_blend(&a, &[step(SmoothBoolOp::Union, a.clone(), -0.1)], 0.1, 0, 2).is_err());
+    assert!(smooth_blend(&a, &[], f64::NAN, 0.0, 0, 2).is_err());
+    assert!(smooth_blend(&a, &[step(SmoothBoolOp::Union, a.clone(), -0.1)], 0.1, 0.0, 0, 2).is_err());
     assert!(smooth_blend(
         &a,
         &[step(SmoothBoolOp::Union, PolyMesh::new(), 0.1)],
         0.1,
+        0.0,
         0,
         2
     )
     .is_err());
     let swallowed = step(SmoothBoolOp::Difference, ball(3.0, Vec3::ZERO), 0.1);
-    assert!(smooth_blend(&a, &[swallowed], 0.1, 0, 2).is_err());
+    assert!(smooth_blend(&a, &[swallowed], 0.1, 0.0, 0, 2).is_err());
 }
 
 #[test]
@@ -154,9 +155,49 @@ fn random_chains_are_always_solid_and_repeatable() {
             })
             .collect();
         let voxel = 0.04 + 0.1 * rnd();
-        let out = smooth_blend(&base, &steps, voxel, 0, 2).unwrap();
+        let out = smooth_blend(&base, &steps, voxel, 0.0, 0, 2).unwrap();
         assert_solid(&out, &format!("case {case}"));
-        let again = smooth_blend(&base, &steps, voxel, 0, 2).unwrap();
+        let again = smooth_blend(&base, &steps, voxel, 0.0, 0, 2).unwrap();
         assert!(out.verts == again.verts, "case {case} differs between runs");
     }
+}
+
+fn painted(mut m: PolyMesh, name: &str, color: [f32; 4]) -> PolyMesh {
+    m.materials = vec![Material { name: name.into(), color, ..Material::default() }];
+    m
+}
+
+#[test]
+fn color_width_runs_colours_into_each_other() {
+    let red = painted(ball(1.0, Vec3::ZERO), "red", [1.0, 0.0, 0.0, 1.0]);
+    let blue = painted(ball(1.0, Vec3::new(1.0, 0.0, 0.0)), "blue", [0.0, 0.0, 1.0, 1.0]);
+    let steps = [step(SmoothBoolOp::Union, blue, 0.05)];
+    let hard = smooth_blend(&red, &steps, 0.05, 0.0, 0, 3).unwrap();
+    assert!(hard.faces.iter().all(|f| f.colors.is_empty()));
+    let soft = smooth_blend(&red, &steps, 0.05, 0.3, 0, 3).unwrap();
+    assert_solid(&soft, "soft");
+    assert_eq!(soft.verts, hard.verts, "colour must not move the surface");
+    let mat = soft.faces[0].mat_id;
+    assert_eq!(soft.materials[usize::from(mat)].color, [1.0; 4]);
+    let mut between = 0;
+    for f in &soft.faces {
+        assert_eq!(f.mat_id, mat, "materials alike but for colour become one");
+        assert_eq!(f.colors.len(), f.verts.len());
+        for (&v, c) in f.verts.iter().zip(&f.colors) {
+            let x = soft.verts[v].x;
+            assert!((c[0] + c[2] - 1.0).abs() < 1e-5 && c[1] == 0.0 && c[3] == 1.0, "{c:?}");
+            if x < 0.1 {
+                assert!(c[0] > 0.999, "red side at x {x}: {c:?}");
+            }
+            if x > 0.9 {
+                assert!(c[2] > 0.999, "blue side at x {x}: {c:?}");
+            }
+            between += usize::from(c[0] > 0.1 && c[0] < 0.9);
+        }
+        // No step: colours change by little over one cell.
+        let span = f.colors.iter().fold((1f32, 0f32), |s, c| (s.0.min(c[0]), s.1.max(c[0])));
+        assert!(span.1 - span.0 < 0.6, "a face spans {span:?}");
+    }
+    assert!(between > 100, "only {between} mixed corners");
+    assert!(smooth_blend(&red, &steps, 0.05, -1.0, 0, 3).is_err());
 }

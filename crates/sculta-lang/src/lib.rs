@@ -241,7 +241,7 @@ pub fn op_usage_hint(name: &str) -> Option<&'static str> {
         "smooth_add" | "sadd" => Some("smooth_add(other, r, voxel_size=0.0, at=)"),
         "smooth_cut" | "scut" => Some("smooth_cut(other, r, voxel_size=0.0, at=)"),
         "smooth_intersect" | "sintersect" => Some("smooth_intersect(other, r, voxel_size=0.0, at=)"),
-        "smooth_blend" => Some("smooth_blend([(\"add\"|\"cut\"|\"intersect\", mesh, r), ...], voxel_size=0.0)"),
+        "smooth_blend" => Some("smooth_blend([(\"add\"|\"cut\"|\"intersect\", mesh, r), ...], voxel_size=0.0, color_width=0.0)"),
         "rect2d" => Some("rect2d(w, h, at=(0,0), r=0, segs=8)"),
         "circle2d" => Some("circle2d(r, at=(0,0), segs=32)"),
         "ellipse2d" => Some("ellipse2d(rx, ry, at=(0,0), segs=32)"),
@@ -289,7 +289,7 @@ pub fn spec_topic(topic: &str) -> Result<&'static str, String> {
              - `deform(\"noise\", amount=0.2, scale=1.0, octaves=4, seed=0)` — deterministic fBM normal displacement (accepts `amp=` alias); pair with `noise(x, y=0, z=0, seed=0)` in expressions and `scatter(part, count, seed=0, faces=)` for terrain/rock scatter\n\
              - `map_surface(target, mode=\"project\"|\"wrap\"|\"radial\", dir=\"top\"|\"front\"|\"back\"|(x,y,z), axis=z, offset=0.0, anchor=\"base\"|\"center\"|\"top\", angle=0, span=0, subdivs=0)` — conformally wrap/project flat 3D detail meshes (knurling, checkering, ribs, `text3d`, vents) onto curved target surfaces along smooth outward normals (`wrap` preserves 1:1 arc length when `span=0`, or spans `span` deg; negative `offset` embeds cleanly for `add`/`cut`)\n\
              - `smooth_add(other, r, voxel_size=0)` (`sadd`), `smooth_cut(other, r, voxel_size=0)` (`scut`), `smooth_intersect(other, r, voxel_size=0)` (`sintersect`) — C¹ polynomial SDF smooth-filleted booleans (guaranteed WT=ok NM=0 B=0; preserves materials)\n\
-             - `smooth_blend([(\"add\"|\"cut\"|\"intersect\", mesh, r), ...], voxel_size=0)` — many smooth booleans in order as one field, meshed once: use it for 3+ blends (organic shapes, heads), where chained smooth_add softens detail at every step; voxel_size is honoured exactly or refused"
+             - `smooth_blend([(\"add\"|\"cut\"|\"intersect\", mesh, r), ...], voxel_size=0, color_width=0)` — many smooth booleans in order as one field, meshed once: use it for 3+ blends (organic shapes, heads), where chained smooth_add softens detail at every step; voxel_size is honoured exactly or refused; color_width runs the steps' mat() colors into each other over that distance"
         ),
         "curves" => Ok(
             "Sculta-Pipe // 2D Sketching, 2D Booleans & Curves:\n\

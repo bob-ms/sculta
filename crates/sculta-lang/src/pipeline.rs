@@ -1501,7 +1501,7 @@ fn allowed_call_kwargs(name: &str) -> Option<&'static [&'static str]> {
         "smooth_add" | "sadd" | "smooth_cut" | "scut" | "smooth_intersect" | "sintersect" => {
             &["a", "b", "other", "r", "radius", "k", "voxel_size", "size"]
         }
-        "smooth_blend" => &["a", "base", "steps", "voxel_size", "size"],
+        "smooth_blend" => &["a", "base", "steps", "voxel_size", "size", "color_width"],
         "repair" => &["mesh", "part", "weld_tol", "tol", "fill_holes", "fix_winding"],
         "features" | "facts" => &["part", "p"],
         "checkpoint" | "rollback" | "del" | "remove" => &["name", "tag"],
@@ -1597,7 +1597,7 @@ fn allowed_pipe_kwargs(op_name: &str) -> Option<&'static [&'static str]> {
         "smooth_add" | "sadd" | "smooth_cut" | "scut" | "smooth_intersect" | "sintersect" => {
             &["other", "b", "r", "radius", "k", "voxel_size", "size", "at"]
         }
-        "smooth_blend" => &["steps", "voxel_size", "size"],
+        "smooth_blend" => &["steps", "voxel_size", "size", "color_width"],
         "repair" => &["weld_tol", "tol", "fill_holes", "fix_winding"],
         "hull" => &[],
         "merge" => &[],
@@ -7064,7 +7064,8 @@ impl<'a> Parser<'a> {
             .map(|v| v.as_num(ctx))
             .transpose()?
             .unwrap_or(0.0);
-        sculta_core::smooth_blend(mesh, &steps, voxel_size, self.scene.max_faces_per_part, op_id)
+        let color_width = kw.get("color_width").map(|v| v.as_num(ctx)).transpose()?.unwrap_or(0.0);
+        sculta_core::smooth_blend(mesh, &steps, voxel_size, color_width, self.scene.max_faces_per_part, op_id)
             .map_err(|e| format!("{ctx}: {e}"))
     }
 
