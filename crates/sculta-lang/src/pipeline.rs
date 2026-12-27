@@ -7185,7 +7185,11 @@ impl<'a> Parser<'a> {
         } else {
             vec![Vec3::ZERO]
         };
-        if placements.len() * others.len() > 1 {
+        let union_of = |tools: &[PolyMesh]| {
+            let operands = std::iter::once(&*mesh).chain(tools);
+            (kind == BoolOp::Union).then(|| sculta_core::ExactSolid::union_of(operands)).flatten()
+        };
+        let (mut out, certs, union) = if placements.len() * others.len() > 1 {
             let tools: Vec<PolyMesh> = placements
                 .iter()
                 .flat_map(|&p| {
@@ -7198,7 +7202,8 @@ impl<'a> Parser<'a> {
                     })
                 })
                 .collect();
-            match Arc::try_unwrap(mesh) {
+            let union = union_of(&tools);
+            let (out, certs) = match Arc::try_unwrap(mesh) {
                 Ok(owned) => sculta_core::boolean::boolean_batch_owned_certified(
                     owned,
                     known_certs,
@@ -7217,13 +7222,15 @@ impl<'a> Parser<'a> {
                     op_id,
                 )
                 .map_err(|e| format!("{ctx}: {e}")),
-            }
+            }?;
+            (out, certs, union)
         } else if let (Some(&p), Some(o)) = (placements.first(), others.pop()) {
             let mut inst = o;
             if p.len_sq() > 1e-12 {
                 inst.translate(p);
             }
-            match Arc::try_unwrap(mesh) {
+            let union = union_of(std::slice::from_ref(&inst));
+            let (out, certs) = match Arc::try_unwrap(mesh) {
                 Ok(owned) => sculta_core::boolean::boolean_op_owned_certified(
                     owned,
                     known_certs,
@@ -7242,12 +7249,17 @@ impl<'a> Parser<'a> {
                     op_id,
                 )
                 .map_err(|e| format!("{ctx}: {e}")),
-            }
+            }?;
+            (out, certs, union)
         } else {
             let out = Arc::unwrap_or_clone(mesh);
             let certs = known_certs.unwrap_or((false, false));
-            Ok((out, certs))
+            (out, certs, None)
+        };
+        if let Some(union) = union {
+            out.set_exact_solid(union);
         }
+        Ok((out, certs))
     }
 
     #[expect(

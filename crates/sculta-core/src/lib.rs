@@ -24,6 +24,7 @@ pub mod convert;
 pub mod curves;
 pub mod deform;
 pub mod edge_split;
+pub mod exact_solid;
 pub mod export;
 pub mod export_opts;
 mod fasthash;
@@ -64,6 +65,7 @@ pub use convert::{
     convert_bytes, convert_file, ConvertError, ConvertOptions, ConvertReport, Encoding, Format,
     PartMode, UpAxis,
 };
+pub use exact_solid::ExactSolid;
 pub use export_opts::{ExportSettings, GlbOptions};
 pub use features::{CylindricalFeature, MeshFeatures, PlanarRegion, WallThicknessReport};
 pub use invariants::{

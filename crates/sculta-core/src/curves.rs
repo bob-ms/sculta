@@ -5,6 +5,7 @@
 
 use crate::sorting::SharedSort as _;
 use crate::analytic::{AnalyticSurface, SurfaceRef};
+use crate::exact_solid::{circle_radius, ExactSolid};
 use crate::math::Vec3;
 use crate::mesh::PolyMesh;
 use smallvec::{smallvec, SmallVec};
@@ -967,6 +968,9 @@ pub fn eval_pchip_scales(
     Ok(out)
 }
 
+/// Rings of latitude, the pole included, on a round sweep cap.
+const DOME_STEPS: usize = 4;
+
 /// Add a watertight hemispherical dome cap onto an open sweep/tube ring.
 fn add_round_cap(
     m: &mut PolyMesh,
@@ -986,7 +990,6 @@ fn add_round_cap(
     if !cap_r.is_finite() || cap_r <= 1e-9 {
         return;
     }
-    const DOME_STEPS: usize = 4;
     let mut prev: Vec<usize> = ring.to_vec();
     for step in 1..DOME_STEPS {
         let phi = std::f64::consts::FRAC_PI_2 * (step as f64 / DOME_STEPS as f64);
@@ -1016,6 +1019,17 @@ fn add_round_cap(
         };
         m.add_face(tri, op_id, Some(tag));
     }
+}
+
+/// The rings of [`add_round_cap`] beyond the end `(centre, radius)`, as tube nodes.
+fn dome_nodes((centre, radius): (Vec3, f64), outward: Vec3) -> Vec<(Vec3, f64)> {
+    (1..=DOME_STEPS)
+        .map(|step| {
+            let phi = std::f64::consts::FRAC_PI_2 * (step as f64 / DOME_STEPS as f64);
+            let (sp, cp) = phi.sin_cos();
+            (centre + outward * (radius * sp), radius * cp)
+        })
+        .collect()
 }
 
 /// Advanced 3D rail sweep supporting linear taper (`scale_end`) and progressive twist (`twist_deg`).
@@ -1206,6 +1220,26 @@ pub fn make_sweep_advanced_ex(
     }
     m.ensure_outward_winding();
     crate::primitives::tag_sweep_or_loft_planar_surfaces(&mut m);
+    if let Some(radius) = circle_radius(&prof) {
+        let mut nodes: Vec<(Vec3, f64)> = path
+            .iter()
+            .zip(&ring_scales)
+            .map(|(&p, &sc)| (p, radius * sc))
+            .collect();
+        if !closed {
+            if cap == SweepCap::Round && !start_apex {
+                let outward = (path[0] - path[1]).normalized();
+                let mut dome = dome_nodes(nodes[0], outward);
+                dome.reverse();
+                nodes.splice(0..0, dome);
+            }
+            if matches!(cap, SweepCap::Round | SweepCap::RoundTip) && !end_apex {
+                let outward = (path[n - 1] - path[n - 2]).normalized();
+                nodes.extend(dome_nodes(nodes[nodes.len() - 1], outward));
+            }
+        }
+        m.set_exact_solid(ExactSolid::tube(nodes, closed));
+    }
     Ok(m)
 }
 

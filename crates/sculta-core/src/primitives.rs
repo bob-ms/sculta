@@ -3,6 +3,7 @@
 
 use crate::sorting::SharedSort as _;
 use crate::analytic::{AnalyticSurface, SurfaceRef, MIN_ANALYTIC_CURVED_SEGS};
+use crate::exact_solid::{circle_radius, ExactSolid};
 use crate::math::Vec3;
 use crate::mesh::PolyMesh;
 use smallvec::smallvec;
@@ -400,6 +401,7 @@ pub fn make_sphere_with_max_segs(
     if m.faces.len() >= 64 {
         m.add_certificates(true, true);
     }
+    m.set_exact_solid(ExactSolid::sphere(Vec3::ZERO, radius));
     m
 }
 
@@ -1362,6 +1364,8 @@ pub fn make_tube(points: &[Vec3], radius: f64, ring_segs: usize, closed: bool, o
             }
         }
     }
+    let nodes = points.iter().map(|&p| (p, radius)).collect();
+    m.set_exact_solid(ExactSolid::tube(nodes, closed));
     Ok(m)
 }
 
@@ -2566,6 +2570,10 @@ pub fn make_sweep_with_up(
     }
     m.ensure_outward_winding();
     tag_sweep_or_loft_planar_surfaces(&mut m);
+    if let Some(radius) = circle_radius(&prof) {
+        let nodes = path.iter().map(|&p| (p, radius)).collect();
+        m.set_exact_solid(ExactSolid::tube(nodes, closed));
+    }
     Ok(m)
 }
 

@@ -180,3 +180,19 @@ assert volume(filled) > 7.9
         assert!(e.contains(want), "{bad}: {e}");
     }
 }
+
+#[test]
+fn test_pipe_shapes_keep_their_exact_solid_through_placement_and_add() {
+    let mut s = Scene::new();
+    let script = r#"
+half = sphere(1) | scale(2, 1, 1) | rot(10, 20, 30) | move(1, 0, 0) | mat("skin", color=(0.8, 0.6, 0.5))
+pair = sphere(1) | move(-1.5, 0, 0) | add(sphere(1) | move(1.5, 0, 0))
+rope = sweep(circle2d(1, segs=48), [(0,0,0), (2,0,0), (4,1,0)], scales=[0.3, 0.4, 0.2], cap="round") | add(tube([(0,3,0), (4,3,0)], 0.2), at=[(0,0,0), (0,1,0)])
+bitten = sphere(1) | cut(sphere(0.5, at=(1, 0, 0)))
+"#;
+    eval_script(&mut s, Dialect::Pipe, script).unwrap();
+    for name in ["half", "pair", "rope"] {
+        assert!(s.get_part(name).unwrap().exact_solid().is_some(), "{name}");
+    }
+    assert!(s.get_part("bitten").unwrap().exact_solid().is_none());
+}

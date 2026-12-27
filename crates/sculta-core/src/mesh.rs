@@ -950,6 +950,9 @@ pub struct PolyMesh {
     /// and vertex-fan passes. Voided by any edit, like `si_cert`; never serialized.
     #[serde(skip)]
     manifold_cert: Option<u128>,
+    /// The closed-form solid this mesh tessellates, with the geometry fingerprint it holds for.
+    #[serde(skip)]
+    pub(crate) exact: Option<(std::sync::Arc<crate::exact_solid::ExactSolid>, u128)>,
 }
 
 /// Eight-lane multiply-rotate hasher for [`PolyMesh::geometry_fingerprint`] (deterministic,
@@ -1082,7 +1085,10 @@ impl PolyMesh {
             next_lineage,
             si_cert,
             manifold_cert,
+            exact: _,
         } = self;
+        // Whether a smooth blend measures the solid or the triangles.
+        key.word(u64::from(self.exact_solid().is_some()));
         key.word(verts.len() as u64);
         for v in verts {
             key.word(v.x.to_bits());
@@ -1180,6 +1186,7 @@ impl PolyMesh {
             next_lineage: 1,
             si_cert: None,
             manifold_cert: None,
+            exact: None,
         }
     }
 
@@ -3107,6 +3114,7 @@ impl PolyMesh {
             return known_certs.unwrap_or_else(|| self.certificates());
         }
         let (had_si, had_mf) = known_certs.unwrap_or_else(|| self.certificates());
+        let exact = self.exact_solid().cloned();
         let mut bb = crate::math::Aabb::empty();
         let mut all_finite = true;
         for v in &mut self.verts {
@@ -3132,6 +3140,7 @@ impl PolyMesh {
                 *a = a.translated(delta);
             }
         }
+        self.map_exact_solid(exact, |p| p + delta);
         if all_finite && (had_si || had_mf) {
             // Preserve `si_cert` only when the rigid shift leaves >39 bits of IEEE-754 mantissa
             // precision relative to the mesh's own extent (preventing catastrophic rounding collapse).
@@ -3147,6 +3156,7 @@ impl PolyMesh {
     }
 
     pub fn scale(&mut self, s: Vec3) {
+        let exact = self.exact_solid().cloned();
         for v in &mut self.verts {
             v.x *= s.x;
             v.y *= s.y;
@@ -3201,11 +3211,13 @@ impl PolyMesh {
                 *a = a.scaled(s);
             }
         }
+        self.map_exact_solid(exact, |p| Vec3::new(p.x * s.x, p.y * s.y, p.z * s.z));
     }
 
     pub fn rotate_deg(&mut self, rx: f64, ry: f64, rz: f64) {
         let had_mf = self.manifold_certified();
         let m = Vec3::euler_xyz_deg_matrix(rx, ry, rz);
+        let exact = self.exact_solid().cloned();
         for v in &mut self.verts {
             *v = v.mul_mat3(&m);
         }
@@ -3228,6 +3240,7 @@ impl PolyMesh {
                 *a = a.rotated_mat3(&m);
             }
         }
+        self.map_exact_solid(exact, |p| p.mul_mat3(&m));
         if had_mf && self.verts.iter().all(|v| v.is_finite()) {
             self.add_certificates(false, true);
         }

@@ -3,7 +3,8 @@
 use sculta_core::invariants::MeshInvariants;
 use sculta_core::math::Vec3;
 use sculta_core::mesh::{Material, PolyMesh};
-use sculta_core::primitives::{make_box, make_sphere};
+use sculta_core::curves::{make_sweep_advanced_ex, SweepCap};
+use sculta_core::primitives::{make_box, make_sphere, make_sphere_with_max_segs};
 use sculta_core::{smooth_blend, smooth_boolean, BlendStep, SmoothBoolOp};
 use std::sync::Arc;
 
@@ -230,4 +231,147 @@ fn paint_colours_without_moving_the_surface() {
     }
     assert!(inside > 100 && outside > 1000, "{inside} {outside}");
     assert!(smooth_blend(&grey, &[paint], 0.05, 0.0, 0, 3).is_err(), "paint needs a colour width");
+}
+
+/// The same triangles with no memory of the solid they came from.
+fn triangles_only(m: &PolyMesh) -> PolyMesh {
+    let mut bare = PolyMesh::new();
+    bare.verts = m.verts.clone();
+    bare.faces = m.faces.clone();
+    bare.materials = m.materials.clone();
+    bare
+}
+
+/// Sphere scaled to an ellipsoid, turned and moved, as `sphere(1) | scale | rot | move` does.
+fn ellipsoid(segs: usize, radii: Vec3, turn: f64, at: Vec3) -> PolyMesh {
+    let mut m = make_sphere_with_max_segs(1.0, segs, segs / 2, segs, segs / 2, 1);
+    m.scale(radii);
+    m.rotate_deg(turn, turn * 0.5, -turn);
+    m.translate(at);
+    m
+}
+
+/// A tapered, bent sweep with domed ends, as `sweep(circle2d(1), path, scales=, cap="round")` does.
+fn sweep(path: &[Vec3], scales: &[f64]) -> PolyMesh {
+    let circle: Vec<(f64, f64)> = (0..200)
+        .map(|j| {
+            let (s, c) = (std::f64::consts::TAU * f64::from(j) / 200.0).sin_cos();
+            (c, s)
+        })
+        .collect();
+    make_sweep_advanced_ex(
+        &circle,
+        path,
+        1.0,
+        Some(scales),
+        0.0,
+        false,
+        None,
+        SweepCap::Round,
+        1,
+    )
+    .expect("a gentle sweep")
+}
+
+/// Distance from `p` to the segment `a b`.
+fn to_segment(p: Vec3, a: Vec3, b: Vec3) -> f64 {
+    let t = ((p - a).dot(b - a) / (b - a).len_sq()).clamp(0.0, 1.0);
+    (p - a - (b - a) * t).len()
+}
+
+/// Distance from `p` to the triangle `a b c`.
+fn to_triangle(p: Vec3, a: Vec3, b: Vec3, c: Vec3) -> f64 {
+    let n = (b - a).cross(c - a).normalized();
+    let q = p - n * (p - a).dot(n);
+    let within = [(a, b), (b, c), (c, a)]
+        .iter()
+        .all(|&(u, v)| (v - u).cross(q - u).dot(n) >= 0.0);
+    if within {
+        (p - q).len()
+    } else {
+        to_segment(p, a, b)
+            .min(to_segment(p, b, c))
+            .min(to_segment(p, c, a))
+    }
+}
+
+/// Every vertex of each mesh lies within `tol` of the other's surface.
+fn assert_same_surface(a: &PolyMesh, b: &PolyMesh, tol: f64) {
+    for (from, to) in [(a, b), (b, a)] {
+        let tris: Vec<[Vec3; 3]> = (0..to.faces.len())
+            .flat_map(|f| to.triangulate_face(f))
+            .map(|t| t.map(|i| to.verts[i]))
+            .collect();
+        for &v in &from.verts {
+            // Only the triangles around the nearest vertices can be nearest.
+            let gap = tris
+                .iter()
+                .filter(|t| (t[0] - v).len_sq() < 0.25)
+                .fold(f64::MAX, |d, t| d.min(to_triangle(v, t[0], t[1], t[2])));
+            assert!(gap <= tol, "vertex {v:?} is {gap} from the other surface");
+        }
+    }
+}
+
+#[test]
+fn a_fine_sphere_is_measured_as_a_sphere_not_as_its_facets() {
+    let ball = make_sphere_with_max_segs(10.0, 96, 48, 96, 48, 1);
+    let out = smooth_blend(&ball, &[], 0.5, 0.0, 0, 2).unwrap();
+    assert_solid(&out, "ball");
+    let mean = out.verts.iter().map(|v| v.len()).sum::<f64>() / out.verts.len() as f64;
+    assert!((mean - 10.0).abs() < 1e-3, "mean radius {mean}");
+}
+
+#[test]
+fn a_coarse_sphere_keeps_its_facets() {
+    let gem = make_sphere_with_max_segs(10.0, 12, 6, 12, 6, 1);
+    let out = smooth_blend(&gem, &[], 0.5, 0.0, 0, 2).unwrap();
+    let inmost = out.verts.iter().fold(f64::MAX, |r, v| r.min(v.len()));
+    assert!(inmost < 9.8, "flat faces became round: {inmost}");
+}
+
+#[test]
+fn exact_solids_give_the_surface_their_triangles_give() {
+    let base = ellipsoid(128, Vec3::new(3.0, 2.0, 1.2), 20.0, Vec3::ZERO);
+    let bump = ellipsoid(128, Vec3::new(0.6, 0.5, 1.5), 65.0, Vec3::new(1.0, 0.5, 1.0));
+    let arch = sweep(
+        &[
+            Vec3::new(-2.5, 0.0, 1.0),
+            Vec3::new(-1.0, 0.4, 1.9),
+            Vec3::new(0.0, 1.0, 2.1),
+            Vec3::new(1.2, 0.8, 1.6),
+        ],
+        &[0.25, 0.5, 0.4, 0.15],
+    );
+    let groove = sweep(
+        &[Vec3::new(-3.5, -0.5, 0.0), Vec3::new(0.0, -2.0, 0.2), Vec3::new(3.5, -0.5, 0.0)],
+        &[0.3, 0.6, 0.3],
+    );
+    for (name, part) in [("base", &base), ("bump", &bump), ("arch", &arch), ("groove", &groove)] {
+        assert!(part.exact_solid().is_some(), "{name} forgot its solid");
+    }
+    let steps = [
+        step(SmoothBoolOp::Union, bump, 0.2),
+        step(SmoothBoolOp::Union, arch, 0.15),
+        step(SmoothBoolOp::Difference, groove, 0.1),
+    ];
+    let exact = smooth_blend(&base, &steps, 0.1, 0.0, 0, 2).unwrap();
+    assert_solid(&exact, "exact");
+    let bare_steps: Vec<_> = steps
+        .iter()
+        .map(|s| step(s.op, triangles_only(&s.mesh), s.radius))
+        .collect();
+    let bare = smooth_blend(&triangles_only(&base), &bare_steps, 0.1, 0.0, 0, 2).unwrap();
+    assert_same_surface(&exact, &bare, 0.01);
+}
+
+#[test]
+fn an_edit_that_leaves_the_solid_behind_forgets_it() {
+    let mut pushed = ball(1.0, Vec3::ZERO);
+    assert!(pushed.exact_solid().is_some(), "a moved sphere is still a sphere");
+    pushed.verts[0].z -= 0.5;
+    assert!(pushed.exact_solid().is_none());
+    let mut squashed = sweep(&[Vec3::ZERO, Vec3::X], &[0.3, 0.3]);
+    squashed.scale(Vec3::new(1.0, 2.0, 1.0));
+    assert!(squashed.exact_solid().is_none(), "an elliptical tube is not a round one");
 }

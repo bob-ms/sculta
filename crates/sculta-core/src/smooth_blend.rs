@@ -8,6 +8,7 @@
 //! than its half-diagonal holds no surface and is skipped. The same bound drops the operands
 //! that cannot affect a block, which keeps long chains cheap.
 
+use crate::exact_solid::ExactSolid;
 use crate::fasthash::{map_with_capacity, FastMap};
 use crate::invariants::MeshInvariants;
 use crate::math::{Aabb, Vec3};
@@ -24,6 +25,8 @@ const MAX_AXIS_CELLS: f64 = 1024.0;
 const MAX_NODES: usize = 1 << 28;
 /// Cells along the longest axis when no voxel size is given.
 const AUTO_AXIS_CELLS: f64 = 128.0;
+/// How far, in cells, a mesh may stray from its exact solid and still be measured as that solid.
+const EXACT_TOLERANCE_CELLS: f64 = 0.05;
 
 /// One step of a smooth blend: combine the solid so far with `mesh`.
 #[derive(Debug, Clone)]
@@ -37,8 +40,44 @@ pub struct BlendStep {
     pub paint: bool,
 }
 
+/// What an operand's distance is measured to.
+enum Shape {
+    Triangles(SdfMesh),
+    Exact(Arc<ExactSolid>),
+}
+
+impl Shape {
+    /// The exact solid of `mesh` when the mesh stays within `tol` of it, else its triangles.
+    fn of(mesh: &PolyMesh, tol: f64) -> Result<Self, String> {
+        if let Some(solid) = mesh.exact_solid() {
+            let faces: Vec<usize> = (0..mesh.faces.len()).collect();
+            if par_map(&faces, |&f| mesh.follows(solid, f, tol))
+                .into_iter()
+                .all(|near| near)
+            {
+                return Ok(Self::Exact(Arc::clone(solid)));
+            }
+        }
+        SdfMesh::build(mesh).map(Self::Triangles)
+    }
+
+    fn signed_dist(&self, p: Vec3) -> f64 {
+        match self {
+            Self::Triangles(mesh) => mesh.signed_dist(p),
+            Self::Exact(solid) => solid.signed_dist(p),
+        }
+    }
+
+    fn unsigned_dist(&self, p: Vec3) -> f64 {
+        match self {
+            Self::Triangles(mesh) => mesh.unsigned_dist(p),
+            Self::Exact(solid) => solid.signed_dist(p).abs(),
+        }
+    }
+}
+
 struct Operand {
-    sdf: SdfMesh,
+    shape: Shape,
     op: SmoothBoolOp,
     /// Width of the blend band: `smin_poly` acts where the two distances differ by less.
     k: f64,
@@ -64,7 +103,7 @@ impl Field {
             if o.paint {
                 continue;
             }
-            let d = o.sdf.signed_dist(p);
+            let d = o.shape.signed_dist(p);
             value = if i == 0 {
                 d
             } else {
@@ -80,7 +119,7 @@ impl Field {
         let mut kept: Vec<u32> = Vec::with_capacity(active.len());
         for (i, &oi) in active.iter().enumerate() {
             let o = &self.operands[oi as usize];
-            let d = o.sdf.signed_dist(p);
+            let d = o.shape.signed_dist(p);
             if i == 0 {
                 value = d;
                 kept.push(oi);
@@ -122,7 +161,7 @@ impl Field {
             if o.paint {
                 continue;
             }
-            let d = o.sdf.unsigned_dist(p);
+            let d = o.shape.unsigned_dist(p);
             if d < best.0 {
                 best = (d, o.mat.unwrap_or(0));
             }
@@ -137,7 +176,7 @@ impl Field {
         let mut colour = [1.0f32; 4];
         for (i, &oi) in active.iter().enumerate() {
             let o = &self.operands[oi as usize];
-            let d = o.sdf.signed_dist(p);
+            let d = o.shape.signed_dist(p);
             let own = colours[oi as usize];
             if i == 0 {
                 value = d;
@@ -300,40 +339,33 @@ pub fn smooth_blend(
     out.smooth_angle_deg = base.smooth_angle_deg;
     out.weighted_normals = base.weighted_normals;
 
-    let mut operands = Vec::with_capacity(steps.len() + 1);
-    let mut bounds = Aabb::empty();
-    let mut bulge = 0.0;
     if colour_width == 0.0 && steps.iter().any(|s| s.paint) {
         return Err("smooth blend: a paint step needs color_width > 0".into());
     }
-    let all = std::iter::once((SmoothBoolOp::Union, base, 0.0, false))
-        .chain(steps.iter().map(|s| (s.op, &*s.mesh, s.radius, s.paint)));
-    for (i, (op, mesh, radius, paint)) in all.enumerate() {
+    let all: Vec<_> = std::iter::once((SmoothBoolOp::Union, base, 0.0, false))
+        .chain(steps.iter().map(|s| (s.op, &*s.mesh, s.radius, s.paint)))
+        .collect();
+    let mut bounds = Aabb::empty();
+    let mut bulge = 0.0;
+    for (i, &(op, mesh, radius, paint)) in all.iter().enumerate() {
         if !radius.is_finite() || radius < 0.0 {
             return Err(format!(
                 "smooth blend: radius of step {i} must be finite and >= 0 (got {radius})"
             ));
         }
-        let sdf = SdfMesh::build(mesh).map_err(|_| match i {
-            0 => "smooth blend: the base mesh is empty".to_string(),
-            _ => format!("smooth blend: the mesh of step {i} is empty"),
-        })?;
-        let k = radius * 2.0;
-        if op == SmoothBoolOp::Union && !paint {
-            bounds.min = bounds.min.min(sdf.bounds.min);
-            bounds.max = bounds.max.max(sdf.bounds.max);
-            bulge += k * 0.25; // the most one smooth min adds
+        if mesh.faces.is_empty() {
+            return Err(match i {
+                0 => "smooth blend: the base mesh is empty".to_string(),
+                _ => format!("smooth blend: the mesh of step {i} is empty"),
+            });
         }
-        let mat = (!mesh.materials.is_empty()).then_some(out.materials.len() as u16);
-        out.materials.extend(mesh.materials.iter().cloned());
-        operands.push(Operand { sdf, op, k, mat, paint });
+        if op == SmoothBoolOp::Union && !paint {
+            let own = mesh.aabb();
+            bounds.min = bounds.min.min(own.min);
+            bounds.max = bounds.max.max(own.max);
+            bulge += radius * 0.5; // the most one smooth min adds
+        }
     }
-    let first = out.materials.first().map(|m| m.color);
-    let mix_colours = colour_width > 0.0 && out.materials.iter().any(|m| Some(m.color) != first);
-    let field = Field {
-        operands,
-        colour_gap: if mix_colours { colour_width * 0.5 } else { 0.0 },
-    };
 
     let size = bounds.size();
     let max_axis = size.x.max(size.y).max(size.z);
@@ -349,6 +381,21 @@ pub fn smooth_blend(
             max_axis / MAX_AXIS_CELLS
         ));
     }
+
+    let mut operands = Vec::with_capacity(all.len());
+    for (op, mesh, radius, paint) in all {
+        let shape = Shape::of(mesh, h * EXACT_TOLERANCE_CELLS)?;
+        let mat = (!mesh.materials.is_empty()).then_some(out.materials.len() as u16);
+        out.materials.extend(mesh.materials.iter().cloned());
+        let k = radius * 2.0;
+        operands.push(Operand { shape, op, k, mat, paint });
+    }
+    let first = out.materials.first().map(|m| m.color);
+    let mix_colours = colour_width > 0.0 && out.materials.iter().any(|m| Some(m.color) != first);
+    let field = Field {
+        operands,
+        colour_gap: if mix_colours { colour_width * 0.5 } else { 0.0 },
+    };
 
     // 1. Octree over the lattice, coarse to fine, down to the blocks the surface may cross.
     let reach_cells = (max_axis + 2.0 * bulge) / h + 8.0;
