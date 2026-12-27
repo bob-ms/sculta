@@ -182,7 +182,6 @@ struct PackedGlbPrim {
 /// Positions are scaled by `scale` (`unit.meters_per_unit()`) to glTF metres.
 fn pack_glb_primitives(mesh: &PolyMesh, yup: bool, scale: f64) -> Vec<PackedGlbPrim> {
     use std::collections::HashMap;
-    let pos_quant = 1e6 / scale.clamp(1e-12, 1.0);
     let conv = |p: Vec3| -> [f32; 3] {
         if yup {
             [p.x as f32, p.z as f32, (-p.y) as f32]
@@ -202,7 +201,7 @@ fn pack_glb_primitives(mesh: &PolyMesh, yup: bool, scale: f64) -> Vec<PackedGlbP
     }
     let corner_normals = mesh.compute_corner_normals();
 
-    type WeldKey = ([i64; 3], [i64; 3], [u32; 2]);
+    type WeldKey = ([u32; 3], [i64; 3], [u32; 2]);
     struct GroupBuilder {
         positions: Vec<[f32; 3]>,
         normals: Vec<[f32; 3]>,
@@ -279,11 +278,7 @@ fn pack_glb_primitives(mesh: &PolyMesh, yup: bool, scale: f64) -> Vec<PackedGlbP
                     None => [0, 0],
                 };
                 let key = (
-                    [
-                        (p[0] as f64 * pos_quant).round() as i64,
-                        (p[1] as f64 * pos_quant).round() as i64,
-                        (p[2] as f64 * pos_quant).round() as i64,
-                    ],
+                    p.map(uv_bits),
                     [
                         (n[0] as f64 * 1e4).round() as i64,
                         (n[1] as f64 * 1e4).round() as i64,
