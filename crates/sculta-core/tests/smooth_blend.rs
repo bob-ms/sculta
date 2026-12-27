@@ -18,6 +18,7 @@ fn step(op: SmoothBoolOp, mesh: PolyMesh, radius: f64) -> BlendStep {
         op,
         mesh: Arc::new(mesh),
         radius,
+        paint: false,
     }
 }
 
@@ -200,4 +201,33 @@ fn color_width_runs_colours_into_each_other() {
     }
     assert!(between > 100, "only {between} mixed corners");
     assert!(smooth_blend(&red, &steps, 0.05, -1.0, 0, 3).is_err());
+}
+
+#[test]
+fn paint_colours_without_moving_the_surface() {
+    let grey = painted(ball(1.0, Vec3::ZERO), "grey", [0.5, 0.5, 0.5, 1.0]);
+    let bump = painted(ball(0.3, Vec3::new(0.0, 0.0, 1.0)), "grey", [0.5, 0.5, 0.5, 1.0]);
+    let red = painted(ball(0.4, Vec3::new(1.0, 0.0, 0.0)), "red", [1.0, 0.0, 0.0, 1.0]);
+    let add = step(SmoothBoolOp::Union, bump, 0.05);
+    let paint = BlendStep { paint: true, ..step(SmoothBoolOp::Union, red, 0.0) };
+    let plain = smooth_blend(&grey, &[add.clone()], 0.05, 0.1, 0, 3).unwrap();
+    let steps = [paint.clone(), add];
+    let out = smooth_blend(&grey, &steps, 0.05, 0.1, 0, 3).unwrap();
+    assert_eq!(out.verts, plain.verts, "paint moved the surface");
+    let (mut inside, mut outside) = (0, 0);
+    for f in &out.faces {
+        for (&v, c) in f.verts.iter().zip(&f.colors) {
+            let d = (out.verts[v] - Vec3::new(1.0, 0.0, 0.0)).len();
+            if d < 0.33 {
+                assert!(c[0] > 0.999 && c[1] < 0.001, "inside at {d}: {c:?}");
+                inside += 1;
+            }
+            if d > 0.47 {
+                assert!((c[0] - 0.5).abs() < 1e-5 && (c[1] - 0.5).abs() < 1e-5, "outside at {d}: {c:?}");
+                outside += 1;
+            }
+        }
+    }
+    assert!(inside > 100 && outside > 1000, "{inside} {outside}");
+    assert!(smooth_blend(&grey, &[paint], 0.05, 0.0, 0, 3).is_err(), "paint needs a colour width");
 }

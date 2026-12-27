@@ -7030,7 +7030,7 @@ impl<'a> Parser<'a> {
         op_id: u32,
         ctx: &str,
     ) -> Result<PolyMesh, String> {
-        let usage = "expected steps [(\"add\"|\"cut\"|\"intersect\", mesh, r), ...]";
+        let usage = "expected steps [(\"add\"|\"cut\"|\"intersect\"|\"paint\", mesh, r), ...]";
         let steps_val = pos.first().or(kw.get("steps"))
             .ok_or_else(|| format!("{ctx}: {usage}"))?;
         let Val::List(items) = steps_val else {
@@ -7048,8 +7048,10 @@ impl<'a> Parser<'a> {
             let [op, tool, r] = step.as_slice() else {
                 return Err(format!("{step_ctx}: {usage}"));
             };
-            let op = match op.as_str(&step_ctx)? {
-                "add" | "union" => sculta_core::SmoothBoolOp::Union,
+            let op = op.as_str(&step_ctx)?;
+            let paint = op == "paint";
+            let op = match op {
+                "add" | "union" | "paint" => sculta_core::SmoothBoolOp::Union,
                 "cut" | "sub" | "diff" => sculta_core::SmoothBoolOp::Difference,
                 "intersect" => sculta_core::SmoothBoolOp::Intersection,
                 other => return Err(format!("{step_ctx}: unknown operation '{other}'; {usage}")),
@@ -7058,6 +7060,7 @@ impl<'a> Parser<'a> {
                 op,
                 mesh: self.mesh_or_union(tool.clone(), &step_ctx)?,
                 radius: r.as_num(&step_ctx)?,
+                paint,
             });
         }
         let voxel_size = kw.get_any(&["voxel_size", "size"]).or(pos.get(1))

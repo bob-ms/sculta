@@ -13,7 +13,7 @@ use crate::invariants::MeshInvariants;
 use crate::math::{Aabb, Vec3};
 use crate::mesh::{Material, PolyMesh};
 use crate::sdf_blend::{combine_sdf, SdfMesh, SmoothBoolOp, MANIFOLD_MASK};
-use smallvec::{smallvec, SmallVec};
+use smallvec::smallvec;
 use std::sync::Arc;
 
 /// Cells along a side of the finest octree block.
@@ -32,6 +32,9 @@ pub struct BlendStep {
     pub mesh: Arc<PolyMesh>,
     /// Fillet radius, with the same meaning as in `smooth_boolean`.
     pub radius: f64,
+    /// Only colour what lies inside `mesh`, over `colour_width`; the solid, `op` and `radius` are
+    /// left alone. Later steps cover it.
+    pub paint: bool,
 }
 
 struct Operand {
@@ -41,6 +44,7 @@ struct Operand {
     k: f64,
     /// Material of this operand's faces, when it brings one.
     mat: Option<u16>,
+    paint: bool,
 }
 
 /// The blended field. Operand 0 is the base solid.
@@ -57,6 +61,9 @@ impl Field {
         let mut value = f64::INFINITY;
         for (i, &oi) in active.iter().enumerate() {
             let o = &self.operands[oi as usize];
+            if o.paint {
+                continue;
+            }
             let d = o.sdf.signed_dist(p);
             value = if i == 0 {
                 d
@@ -77,6 +84,12 @@ impl Field {
             if i == 0 {
                 value = d;
                 kept.push(oi);
+                continue;
+            }
+            if o.paint {
+                if d <= self.colour_gap + reach {
+                    kept.push(oi);
+                }
                 continue;
             }
             // Both distances move by at most `reach` in the block, so beyond this gap the blend
@@ -106,6 +119,9 @@ impl Field {
         let mut best = (f64::INFINITY, 0u16);
         for &oi in active {
             let o = &self.operands[oi as usize];
+            if o.paint {
+                continue;
+            }
             let d = o.sdf.unsigned_dist(p);
             if d < best.0 {
                 best = (d, o.mat.unwrap_or(0));
@@ -114,25 +130,36 @@ impl Field {
         best.1
     }
 
-    /// Colour at `p`: every operand no more than `width` further away than the nearest one, the
-    /// nearer the more. Alpha is left at 1, since the material keeps its own.
+    /// Colour at `p`, carried along the chain with the field: a step's colour takes over from the
+    /// solid so far across the `width` about where the two are equally near.
     fn mixed_colour(&self, p: Vec3, active: &[u32], width: f64, colours: &[[f32; 4]]) -> [f32; 4] {
-        let dist: SmallVec<[(f64, u32); 16]> = active
-            .iter()
-            .map(|&oi| (self.operands[oi as usize].sdf.unsigned_dist(p), oi))
-            .collect();
-        let nearest = dist.iter().fold(f64::INFINITY, |m, d| m.min(d.0));
-        let mut sum = [0.0f64; 3];
-        let mut total = 0.0;
-        for &(d, oi) in &dist {
-            let w = (1.0 - (d - nearest) / width).max(0.0).powi(2);
-            total += w;
-            for (s, c) in sum.iter_mut().zip(colours[oi as usize]) {
-                *s += w * f64::from(c);
+        let mut value = f64::INFINITY;
+        let mut colour = [1.0f32; 4];
+        for (i, &oi) in active.iter().enumerate() {
+            let o = &self.operands[oi as usize];
+            let d = o.sdf.signed_dist(p);
+            let own = colours[oi as usize];
+            if i == 0 {
+                value = d;
+                colour = own;
+                continue;
+            }
+            let lead = match o.op {
+                _ if o.paint => -d,
+                SmoothBoolOp::Union => value - d,
+                SmoothBoolOp::Difference => -d - value,
+                SmoothBoolOp::Intersection => d - value,
+            };
+            let t = (0.5 + lead / width).clamp(0.0, 1.0);
+            let t = (t * t * (3.0 - 2.0 * t)) as f32;
+            for (c, o) in colour.iter_mut().zip(own) {
+                *c += t * (o - *c);
+            }
+            if !o.paint {
+                value = combine_sdf(value, d, o.op, o.k);
             }
         }
-        let [r, g, b] = sum.map(|s| (s / total) as f32);
-        [r, g, b, 1.0]
+        [colour[0], colour[1], colour[2], 1.0]
     }
 }
 
@@ -276,9 +303,12 @@ pub fn smooth_blend(
     let mut operands = Vec::with_capacity(steps.len() + 1);
     let mut bounds = Aabb::empty();
     let mut bulge = 0.0;
-    let all = std::iter::once((SmoothBoolOp::Union, base, 0.0))
-        .chain(steps.iter().map(|s| (s.op, &*s.mesh, s.radius)));
-    for (i, (op, mesh, radius)) in all.enumerate() {
+    if colour_width == 0.0 && steps.iter().any(|s| s.paint) {
+        return Err("smooth blend: a paint step needs color_width > 0".into());
+    }
+    let all = std::iter::once((SmoothBoolOp::Union, base, 0.0, false))
+        .chain(steps.iter().map(|s| (s.op, &*s.mesh, s.radius, s.paint)));
+    for (i, (op, mesh, radius, paint)) in all.enumerate() {
         if !radius.is_finite() || radius < 0.0 {
             return Err(format!(
                 "smooth blend: radius of step {i} must be finite and >= 0 (got {radius})"
@@ -289,21 +319,20 @@ pub fn smooth_blend(
             _ => format!("smooth blend: the mesh of step {i} is empty"),
         })?;
         let k = radius * 2.0;
-        if op == SmoothBoolOp::Union {
+        if op == SmoothBoolOp::Union && !paint {
             bounds.min = bounds.min.min(sdf.bounds.min);
             bounds.max = bounds.max.max(sdf.bounds.max);
             bulge += k * 0.25; // the most one smooth min adds
         }
         let mat = (!mesh.materials.is_empty()).then_some(out.materials.len() as u16);
         out.materials.extend(mesh.materials.iter().cloned());
-        operands.push(Operand { sdf, op, k, mat });
+        operands.push(Operand { sdf, op, k, mat, paint });
     }
     let first = out.materials.first().map(|m| m.color);
     let mix_colours = colour_width > 0.0 && out.materials.iter().any(|m| Some(m.color) != first);
     let field = Field {
         operands,
-        // On the surface the nearest operand can itself be `bulge` away.
-        colour_gap: if mix_colours { colour_width + bulge } else { 0.0 },
+        colour_gap: if mix_colours { colour_width * 0.5 } else { 0.0 },
     };
 
     let size = bounds.size();
@@ -555,6 +584,7 @@ pub fn smooth_blend(
     }
     let mats = if out.materials.len() > 1 {
         par_map(&quads, |&(cell, q)| {
+            // Paint is only ever corner colour, so a face's finish comes from the solid's own steps.
             let c = q.iter().fold(Vec3::ZERO, |s, &i| s + verts[i]) * 0.25;
             field.nearest_mat(c, active_of(cell))
         })
