@@ -151,3 +151,32 @@ assert volume(healed) == 8.0
         obs.text
     );
 }
+
+#[test]
+fn test_pipe_smooth_blend_applies_steps_in_order_and_consumes_parts() {
+    let mut s = Scene::new();
+    s.strict_manifold = true;
+    let script = r#"
+boss = cyl(0.6, 3.4) | mat("boss", color=(0.2, 0.5, 0.8))
+body = box(2, 2, 2) | mat("body", color=(0.8, 0.3, 0.2))
+  | smooth_blend([("add", boss, 0.3), ("cut", sphere(0.5, at=(1, 0, 0)), 0.1)], voxel_size=0.05)
+filled = smooth_blend(box(2, 2, 2), [("cut", sphere(0.5), 0), ("add", sphere(0.6), 0)], 0.05)
+assert volume(body) > 8.0
+assert volume(filled) > 7.9
+"#;
+    let obs = eval_script(&mut s, Dialect::Pipe, script).unwrap();
+    assert!(obs.ok, "obs={}", obs.text);
+    let body = s.get_part("body").unwrap();
+    assert!(is_wt(&MeshInvariants::compute(body)));
+    let used: std::collections::BTreeSet<u16> = body.faces.iter().map(|f| f.mat_id).collect();
+    assert_eq!(used.len(), 2, "both materials survive");
+
+    for (bad, want) in [
+        ("p = box(1,1,1) | smooth_blend(sphere(1))", "expected steps"),
+        ("p = box(1,1,1) | smooth_blend([(\"add\", sphere(1))])", "step 1"),
+        ("p = box(1,1,1) | smooth_blend([(\"glue\", sphere(1), 0.1)])", "unknown operation 'glue'"),
+    ] {
+        let e = eval_script(&mut s, Dialect::Pipe, bad).unwrap_err();
+        assert!(e.contains(want), "{bad}: {e}");
+    }
+}

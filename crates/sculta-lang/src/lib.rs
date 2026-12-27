@@ -220,7 +220,7 @@ bevel(edges,w,segs=1) [vertical|top_rim|bottom_rim|outer_rim|sharp|seam|between(
 move(x,y,z) rot(rx,ry,rz) scale(sx,sy,sz) align(x|y|z,min|center|max,val) on(base) align_z0(z)
 mat(name,color=(r,g,b[,a]),metallic=0,roughness=0.5,alpha=1,emissive=(r,g,b),transmission=0,double_sided=false) color(r,g,b[,a]) smooth(angle=35) flat() group(path) inst(p,at=,rot=,group=) units("mm") [m|cm|mm|um|in|ft] clearance(a,b) section(part,z) features(part)
 Limits: 4096 stmts, 200k faces/part, 512 range/at/batch, 8192 comp, 16/2048 macro, 256 array (64 overlap); inst() for copies.
-Topics: patterns(multi-part hero props,visual refinement) deform(solidify,deform,map_surface,smooth_add/cut) curves(bezier,nurbs,sweep,rect2d/fillet2d/cut2d) uv(unwrap,tangents,decimate,vcolor) remesh(remesh,repair,bisect,load) scene(group,inst,assert,swing_clear) stdlib(cbore,heatset,snap,gusset,hinge,d_shaft,oring) limits"#;
+Topics: patterns(multi-part hero props,visual refinement) deform(solidify,deform,map_surface,smooth_add/cut/blend) curves(bezier,nurbs,sweep,rect2d/fillet2d/cut2d) uv(unwrap,tangents,decimate,vcolor) remesh(remesh,repair,bisect,load) scene(group,inst,assert,swing_clear) stdlib(cbore,heatset,snap,gusset,hinge,d_shaft,oring) limits"#;
 
 /// Compact 1-line usage signature for progressive-topic ops, attached inline on errors to save an `inspect(topic=...)` turn.
 pub fn op_usage_hint(name: &str) -> Option<&'static str> {
@@ -241,6 +241,7 @@ pub fn op_usage_hint(name: &str) -> Option<&'static str> {
         "smooth_add" | "sadd" => Some("smooth_add(other, r, voxel_size=0.0, at=)"),
         "smooth_cut" | "scut" => Some("smooth_cut(other, r, voxel_size=0.0, at=)"),
         "smooth_intersect" | "sintersect" => Some("smooth_intersect(other, r, voxel_size=0.0, at=)"),
+        "smooth_blend" => Some("smooth_blend([(\"add\"|\"cut\"|\"intersect\", mesh, r), ...], voxel_size=0.0)"),
         "rect2d" => Some("rect2d(w, h, at=(0,0), r=0, segs=8)"),
         "circle2d" => Some("circle2d(r, at=(0,0), segs=32)"),
         "ellipse2d" => Some("ellipse2d(rx, ry, at=(0,0), segs=32)"),
@@ -287,7 +288,8 @@ pub fn spec_topic(topic: &str) -> Result<&'static str, String> {
              - `deform(\"lattice\", corners=[8 Vec3 points in (x,y,z) bit order: 000,100,010,110,001,101,011,111])` — trilinear 3D FFD cage\n\
              - `deform(\"noise\", amount=0.2, scale=1.0, octaves=4, seed=0)` — deterministic fBM normal displacement (accepts `amp=` alias); pair with `noise(x, y=0, z=0, seed=0)` in expressions and `scatter(part, count, seed=0, faces=)` for terrain/rock scatter\n\
              - `map_surface(target, mode=\"project\"|\"wrap\"|\"radial\", dir=\"top\"|\"front\"|\"back\"|(x,y,z), axis=z, offset=0.0, anchor=\"base\"|\"center\"|\"top\", angle=0, span=0, subdivs=0)` — conformally wrap/project flat 3D detail meshes (knurling, checkering, ribs, `text3d`, vents) onto curved target surfaces along smooth outward normals (`wrap` preserves 1:1 arc length when `span=0`, or spans `span` deg; negative `offset` embeds cleanly for `add`/`cut`)\n\
-             - `smooth_add(other, r, voxel_size=0)` (`sadd`), `smooth_cut(other, r, voxel_size=0)` (`scut`), `smooth_intersect(other, r, voxel_size=0)` (`sintersect`) — C¹ polynomial SDF smooth-filleted booleans (guaranteed WT=ok NM=0 B=0; preserves materials)"
+             - `smooth_add(other, r, voxel_size=0)` (`sadd`), `smooth_cut(other, r, voxel_size=0)` (`scut`), `smooth_intersect(other, r, voxel_size=0)` (`sintersect`) — C¹ polynomial SDF smooth-filleted booleans (guaranteed WT=ok NM=0 B=0; preserves materials)\n\
+             - `smooth_blend([(\"add\"|\"cut\"|\"intersect\", mesh, r), ...], voxel_size=0)` — many smooth booleans in order as one field, meshed once: use it for 3+ blends (organic shapes, heads), where chained smooth_add softens detail at every step; voxel_size is honoured exactly or refused"
         ),
         "curves" => Ok(
             "Sculta-Pipe // 2D Sketching, 2D Booleans & Curves:\n\

@@ -1046,6 +1046,7 @@ fn max_call_positional(name: &str) -> Option<usize> {
         "offset2d" => 4,
         "union2d" | "cut2d" | "intersect2d" => 2,
         "smooth_add" | "sadd" | "smooth_cut" | "scut" | "smooth_intersect" | "sintersect" => 4,
+        "smooth_blend" => 3,
         "repair" => 4,
         "features" | "facts" => 1,
         "checkpoint" | "rollback" | "del" | "remove" | "units" | "unit" | "chord_tol" => 1,
@@ -1101,6 +1102,7 @@ fn max_pipe_positional(op_name: &str) -> Option<usize> {
     Some(match op_name {
         "add" | "union" | "cut" | "sub" | "diff" | "intersect" => 1,
         "smooth_add" | "sadd" | "smooth_cut" | "scut" | "smooth_intersect" | "sintersect" => 3,
+        "smooth_blend" => 2,
         "repair" => 3,
         "fillet2d" => 3,
         "chamfer2d" => 1,
@@ -1300,6 +1302,7 @@ const PIPE_OP_NAMES: &[&str] = &[
     "scut",
     "smooth_intersect",
     "sintersect",
+    "smooth_blend",
     "repair",
     "fillet2d",
     "chamfer2d",
@@ -1498,6 +1501,7 @@ fn allowed_call_kwargs(name: &str) -> Option<&'static [&'static str]> {
         "smooth_add" | "sadd" | "smooth_cut" | "scut" | "smooth_intersect" | "sintersect" => {
             &["a", "b", "other", "r", "radius", "k", "voxel_size", "size"]
         }
+        "smooth_blend" => &["a", "base", "steps", "voxel_size", "size"],
         "repair" => &["mesh", "part", "weld_tol", "tol", "fill_holes", "fix_winding"],
         "features" | "facts" => &["part", "p"],
         "checkpoint" | "rollback" | "del" | "remove" => &["name", "tag"],
@@ -1593,6 +1597,7 @@ fn allowed_pipe_kwargs(op_name: &str) -> Option<&'static [&'static str]> {
         "smooth_add" | "sadd" | "smooth_cut" | "scut" | "smooth_intersect" | "sintersect" => {
             &["other", "b", "r", "radius", "k", "voxel_size", "size", "at"]
         }
+        "smooth_blend" => &["steps", "voxel_size", "size"],
         "repair" => &["weld_tol", "tol", "fill_holes", "fix_winding"],
         "hull" => &[],
         "merge" => &[],
@@ -1995,6 +2000,7 @@ fn is_smooth_boolean_op(name: &str) -> bool {
     matches!(
         name,
         "smooth_add" | "sadd" | "smooth_cut" | "scut" | "smooth_intersect" | "sintersect"
+            | "smooth_blend"
     )
 }
 
@@ -5309,7 +5315,7 @@ impl<'a> Parser<'a> {
             }
             // Functional call equivalents of pipeline ops: e.g. cut(base, cyl(...)), bevel(nut, top_rim, 0.1)
             "add" | "union" | "cut" | "sub" | "diff" | "intersect" | "smooth_add" | "sadd"
-            | "smooth_cut" | "scut" | "smooth_intersect" | "sintersect" | "repair" | "bevel"
+            | "smooth_cut" | "scut" | "smooth_intersect" | "sintersect" | "smooth_blend" | "repair" | "bevel"
             | "shell" | "offset" | "extrude" | "inset" | "subsurf" | "subdiv" | "move" | "translate"
             | "rot" | "rotate" | "scale" | "align_z0" | "align" | "on" | "place_on" | "mirror"
             | "pattern_linear" | "pattern_radial" | "array" | "radial" | "mat" | "material"
@@ -7014,6 +7020,54 @@ impl<'a> Parser<'a> {
         Ok(res)
     }
 
+    /// Out of line, so its locals do not grow the stack frame of the recursive evaluator.
+    #[inline(never)]
+    fn apply_smooth_blend(
+        &mut self,
+        mesh: &PolyMesh,
+        pos: &[Val],
+        kw: &KwArgs,
+        op_id: u32,
+        ctx: &str,
+    ) -> Result<PolyMesh, String> {
+        let usage = "expected steps [(\"add\"|\"cut\"|\"intersect\", mesh, r), ...]";
+        let steps_val = pos.first().or(kw.get("steps"))
+            .ok_or_else(|| format!("{ctx}: {usage}"))?;
+        let Val::List(items) = steps_val else {
+            return Err(format!("{ctx}: {usage}"));
+        };
+        if items.len() > MAX_BATCH_POINTS {
+            return Err(format!("{ctx}: {} steps exceeds limit ({MAX_BATCH_POINTS})", items.len()));
+        }
+        let mut steps = Vec::with_capacity(items.len());
+        for (i, item) in items.iter().enumerate() {
+            let step_ctx = format!("{ctx}: step {}", i + 1);
+            let Val::List(step) = item else {
+                return Err(format!("{step_ctx}: {usage}"));
+            };
+            let [op, tool, r] = step.as_slice() else {
+                return Err(format!("{step_ctx}: {usage}"));
+            };
+            let op = match op.as_str(&step_ctx)? {
+                "add" | "union" => sculta_core::SmoothBoolOp::Union,
+                "cut" | "sub" | "diff" => sculta_core::SmoothBoolOp::Difference,
+                "intersect" => sculta_core::SmoothBoolOp::Intersection,
+                other => return Err(format!("{step_ctx}: unknown operation '{other}'; {usage}")),
+            };
+            steps.push(sculta_core::BlendStep {
+                op,
+                mesh: self.mesh_or_union(tool.clone(), &step_ctx)?,
+                radius: r.as_num(&step_ctx)?,
+            });
+        }
+        let voxel_size = kw.get_any(&["voxel_size", "size"]).or(pos.get(1))
+            .map(|v| v.as_num(ctx))
+            .transpose()?
+            .unwrap_or(0.0);
+        sculta_core::smooth_blend(mesh, &steps, voxel_size, self.scene.max_faces_per_part, op_id)
+            .map_err(|e| format!("{ctx}: {e}"))
+    }
+
     /// Cache key of a pipe operation, when it is costly and its result depends only on its
     /// inputs. `None` without a cache.
     fn op_key(
@@ -8685,6 +8739,7 @@ impl<'a> Parser<'a> {
                 sculta_core::sdf_blend::smooth_boolean(&mesh, &other, op, r, voxel_size, op_id)
                     .map_err(|e| format!("{ctx}: {e}"))
             }
+            "smooth_blend" => self.apply_smooth_blend(&mesh, &pos, &kw, op_id, &ctx),
             "repair" => {
                 let weld_tol = kw.get_any(&["weld_tol", "tol"]).or(pos.first())
                     .map(|v| v.as_num(&ctx))

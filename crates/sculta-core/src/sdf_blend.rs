@@ -2,7 +2,7 @@
 //! ("Fillet Any Boolean": `smooth_add`, `smooth_cut`, `smooth_intersect`).
 //!
 //! Combines Sculta's fast exact X-scanline Jordan-curve sign rasterizer with `Bvh4`
-//! exact triangle distances, C¹ polynomial smooth-min/max blending (`k = radius`),
+//! exact triangle distances, C¹ polynomial smooth-min/max blending (`k = 2 * radius`),
 //! `Q_3` manifold topology guarantee (`WT=ok NM=0 B=0`), and Newton-Raphson zero-level
 //! surface projection for smooth organic/cast fillets without external dependencies.
 
@@ -34,15 +34,15 @@ fn aabb_contains(bb: &Aabb, p: Vec3) -> bool {
         && p.z <= bb.max.z
 }
 
-struct SdfMesh {
+pub(crate) struct SdfMesh {
     tris: Vec<[Vec3; 3]>,
     tri_aabbs: Vec<Aabb>,
     bvh: Bvh4,
-    bounds: Aabb,
+    pub(crate) bounds: Aabb,
 }
 
 impl SdfMesh {
-    fn build(mesh: &PolyMesh) -> Result<Self, String> {
+    pub(crate) fn build(mesh: &PolyMesh) -> Result<Self, String> {
         let mut tris = Vec::with_capacity(mesh.faces.len() * 2);
         let mut tri_aabbs = Vec::with_capacity(mesh.faces.len() * 2);
         let mut bounds = Aabb::empty();
@@ -74,7 +74,7 @@ impl SdfMesh {
     }
 
     #[inline]
-    fn unsigned_dist(&self, p: Vec3) -> f64 {
+    pub(crate) fn unsigned_dist(&self, p: Vec3) -> f64 {
         self.unsigned_dist_within(p, f64::INFINITY)
     }
 
@@ -149,7 +149,7 @@ impl SdfMesh {
     }
 
     #[inline]
-    fn signed_dist(&self, p: Vec3) -> f64 {
+    pub(crate) fn signed_dist(&self, p: Vec3) -> f64 {
         let d = self.unsigned_dist(p);
         if self.is_inside_point(p) {
             -d
@@ -269,7 +269,7 @@ fn smin_poly(a: f64, b: f64, k: f64) -> f64 {
 }
 
 #[inline]
-fn combine_sdf(da: f64, db: f64, op: SmoothBoolOp, k: f64) -> f64 {
+pub(crate) fn combine_sdf(da: f64, db: f64, op: SmoothBoolOp, k: f64) -> f64 {
     match op {
         SmoothBoolOp::Union => smin_poly(da, db, k),
         SmoothBoolOp::Difference => -smin_poly(-da, db, k),
@@ -298,7 +298,7 @@ const fn is_connected_q3(sub: u8) -> bool {
     vis == sub
 }
 
-const MANIFOLD_MASK: [bool; 256] = {
+pub(crate) const MANIFOLD_MASK: [bool; 256] = {
     let mut tbl = [false; 256];
     let mut m = 0usize;
     while m < 256 {

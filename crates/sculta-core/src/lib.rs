@@ -46,6 +46,7 @@ pub mod render;
 pub mod repair;
 pub mod scene;
 pub mod sdf_blend;
+pub mod smooth_blend;
 pub mod selector;
 pub(crate) mod simd;
 mod sorting;
@@ -79,6 +80,7 @@ pub use scene::{
     Observation, Scene, SceneCamera, SceneError, SceneLight, SceneLightKind, SectionObservation,
 };
 pub use sdf_blend::{smooth_boolean, SmoothBoolOp};
+pub use smooth_blend::{smooth_blend, BlendStep};
 pub use selector::{EdgeSelector, FaceSelector};
 pub use sketch2d::{
     boolean_2d, chamfer_2d, circle_2d, clip_grid_on_region_2d, ellipse_2d, extrude_region_2d,
