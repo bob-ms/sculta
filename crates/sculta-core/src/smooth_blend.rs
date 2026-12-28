@@ -309,6 +309,7 @@ impl SignGrid {
 ///
 /// - `voxel_size`: grid spacing of the mesh; `0.0` uses 1/128 of the longest axis. A size too
 ///   fine for the grid or for `max_faces` (`0` = no limit) is an error, never coarsened silently.
+///   The grid covers what the steps can leave, so an intersection with a small box allows finer cells.
 /// - `colour_width`: distance over which the steps' colours run into each other, written as
 ///   per-corner colours. `0.0` gives each face the material of its nearest step, so a border
 ///   between two colours follows the cells in steps.
@@ -364,6 +365,20 @@ pub fn smooth_blend(
             bounds.min = bounds.min.min(own.min);
             bounds.max = bounds.max.max(own.max);
             bulge += radius * 0.5; // the most one smooth min adds
+        }
+        // Nothing is left outside an intersected mesh, so cutting a blend down to a small piece
+        // of itself leaves a small grid, and allows the piece finer cells.
+        if op == SmoothBoolOp::Intersection && !paint {
+            let own = mesh.aabb();
+            bounds.min = (bounds.min - Vec3::splat(bulge)).max(own.min);
+            bounds.max = (bounds.max + Vec3::splat(bulge)).min(own.max);
+            if bounds.min.x >= bounds.max.x
+                || bounds.min.y >= bounds.max.y
+                || bounds.min.z >= bounds.max.z
+            {
+                return Err("smooth blend: nothing solid is left".into());
+            }
+            bulge = 0.0;
         }
     }
 

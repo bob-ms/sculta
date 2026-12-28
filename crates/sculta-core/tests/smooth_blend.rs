@@ -113,6 +113,47 @@ fn too_fine_is_refused_not_coarsened() {
 }
 
 #[test]
+fn a_piece_cut_from_a_blend_may_have_cells_the_whole_could_not() {
+    // A ball a hundred wide with a small bump on it, and the bump alone.
+    let bump = Vec3::new(0.0, 0.0, 50.0);
+    let whole = make_sphere(50.0, 256, 128, 1);
+    let window = make_box(4.0, 4.0, 4.0, 1);
+    let cut = |h: f64| {
+        let mut window = window.clone();
+        window.translate(bump);
+        smooth_blend(
+            &whole,
+            &[
+                step(SmoothBoolOp::Union, ball(1.0, bump), 0.5),
+                step(SmoothBoolOp::Intersection, window, 0.0),
+            ],
+            h,
+            0.0,
+            0,
+            2,
+        )
+    };
+    assert!(smooth_blend(&whole, &[], 0.04, 0.0, 0, 2).is_err());
+    let fine = assert_solid(&cut(0.04).unwrap(), "fine piece").signed_volume;
+    let coarse = assert_solid(&cut(0.2).unwrap(), "coarse piece").signed_volume;
+    assert!((fine - coarse).abs() < 0.02 * fine, "{fine} against {coarse}");
+}
+
+#[test]
+fn an_intersection_keeps_the_bulge_of_the_blend_before_it() {
+    // Two balls run together stand out past both of their boxes at the waist.
+    let two = [step(SmoothBoolOp::Union, ball(1.0, Vec3::new(0.2, 0.0, 0.0)), 0.8)];
+    let base = ball(1.0, Vec3::new(-0.2, 0.0, 0.0));
+    let plain = smooth_blend(&base, &two, 0.04, 0.0, 0, 2).unwrap();
+    assert!(plain.aabb().max.z > 1.05);
+    let [first] = two;
+    let all = step(SmoothBoolOp::Intersection, make_box(9.0, 9.0, 9.0, 1), 0.0);
+    let boxed = smooth_blend(&base, &[first, all], 0.04, 0.0, 0, 2).unwrap();
+    let (a, b) = (plain.aabb(), boxed.aabb());
+    assert!((a.max - b.max).len() < 0.01 && (a.min - b.min).len() < 0.01);
+}
+
+#[test]
 fn bad_input_is_refused() {
     let a = ball(1.0, Vec3::ZERO);
     assert!(smooth_blend(&a, &[], f64::NAN, 0.0, 0, 2).is_err());
