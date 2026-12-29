@@ -90,6 +90,44 @@ fn later_steps_do_not_soften_earlier_detail() {
     assert!((top - 10.4).abs() < 0.03, "bump top at {top}");
 }
 
+/// The smooth min `smooth_blend` uses, over a band `k` (twice the radius).
+fn smin(a: f64, b: f64, k: f64) -> f64 {
+    let h = (k - (a - b).abs()).max(0.0) / k;
+    a.min(b) - h * h * k * 0.25
+}
+
+#[test]
+fn a_blend_used_as_a_step_is_measured_as_its_field() {
+    // Two lobes a gap apart, blended with each other first and then into a trunk: the trunk must
+    // feel the lobes' own field, which is lower between them than the distance to their surface.
+    let (l, r) = (Vec3::new(-1.5, 0.0, 5.6), Vec3::new(1.5, 0.0, 5.6));
+    let fine = |radius: f64, at: Vec3| {
+        let mut m = make_sphere_with_max_segs(radius, 256, 128, 256, 128, 1);
+        m.translate(at);
+        m
+    };
+    let lobes = || smooth_blend(&fine(1.0, l), &[step(SmoothBoolOp::Union, fine(1.0, r), 0.5)], 0.1, 0.0, 0, 2).unwrap();
+    let out = smooth_blend(&fine(5.0, Vec3::ZERO), &[step(SmoothBoolOp::Union, lobes(), 0.75)], 0.1, 0.0, 0, 3).unwrap();
+    assert_solid(&out, "trunk and lobes");
+    let field = |p: Vec3| smin(p.len() - 5.0, smin((p - l).len() - 1.0, (p - r).len() - 1.0, 1.0), 1.5);
+    let worst = out.verts.iter().fold(0.0f64, |m, &v| m.max(field(v).abs()));
+    assert!(worst < 0.005, "a vertex lies {worst} off the nested field");
+    // Between the lobes the trunk rises to 5.52 in the nested field; measured to the lobes'
+    // surface instead, it would stop near 5.24.
+    let top = out.verts.iter().filter(|v| v.x.abs() < 0.1 && v.y.abs() < 0.1).fold(f64::MIN, |m, v| m.max(v.z));
+    assert!((top - 5.522).abs() < 0.02, "the trunk between the lobes tops out at {top}");
+    // Turned half round (the lobes swap) and moved, it is still measured as that field.
+    let mut moved = lobes();
+    moved.rotate_deg(0.0, 0.0, 180.0);
+    moved.translate(Vec3::new(0.0, 0.0, 0.5));
+    let solid = moved.exact_solid().expect("a turn and a move keep the blend's field");
+    for p in [Vec3::new(0.0, 0.0, 6.1), Vec3::new(0.3, 0.2, 7.0), Vec3::new(-2.0, 1.0, 6.0)] {
+        let q = p - Vec3::new(0.0, 0.0, 0.5);
+        let want = smin((q - l).len() - 1.0, (q - r).len() - 1.0, 1.0);
+        assert!((solid.signed_dist(p) - want).abs() < 1e-9, "at {p:?}");
+    }
+}
+
 #[test]
 fn too_fine_is_refused_not_coarsened() {
     let a = ball(1.0, Vec3::ZERO);

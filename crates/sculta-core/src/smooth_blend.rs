@@ -8,7 +8,7 @@
 //! than its half-diagonal holds no surface and is skipped. The same bound drops the operands
 //! that cannot affect a block, which keeps long chains cheap.
 
-use crate::exact_solid::ExactSolid;
+use crate::exact_solid::{Blend, ExactSolid, Facets};
 use crate::fasthash::{map_with_capacity, FastMap};
 use crate::invariants::MeshInvariants;
 use crate::math::{Aabb, Vec3};
@@ -42,14 +42,18 @@ pub struct BlendStep {
 
 /// What an operand's distance is measured to.
 enum Shape {
-    Triangles(SdfMesh),
+    Triangles(Arc<SdfMesh>),
     Exact(Arc<ExactSolid>),
 }
 
 impl Shape {
-    /// The exact solid of `mesh` when the mesh stays within `tol` of it, else its triangles.
+    /// The exact solid of `mesh` when the mesh stays within `tol` of it, else its triangles. A
+    /// blend's mesh is its own field's surface cut into cells, so that field is taken as it is.
     fn of(mesh: &PolyMesh, tol: f64) -> Result<Self, String> {
         if let Some(solid) = mesh.exact_solid() {
+            if matches!(**solid, ExactSolid::Blend(_)) {
+                return Ok(Self::Exact(Arc::clone(solid)));
+            }
             let faces: Vec<usize> = (0..mesh.faces.len()).collect();
             if par_map(&faces, |&f| mesh.follows(solid, f, tol))
                 .into_iter()
@@ -58,7 +62,7 @@ impl Shape {
                 return Ok(Self::Exact(Arc::clone(solid)));
             }
         }
-        SdfMesh::build(mesh).map(Self::Triangles)
+        SdfMesh::build(mesh).map(|m| Self::Triangles(Arc::new(m)))
     }
 
     fn signed_dist(&self, p: Vec3) -> f64 {
@@ -407,6 +411,9 @@ pub fn smooth_blend(
     }
     let first = out.materials.first().map(|m| m.color);
     let mix_colours = colour_width > 0.0 && out.materials.iter().any(|m| Some(m.color) != first);
+    // The result remembers the field it is meshed from, so a blend that takes it as a step
+    // measures that field rather than the distance to its cells: nested blends compose exactly.
+    let exact = exact_blend(&operands);
     let field = Field {
         operands,
         colour_gap: if mix_colours { colour_width * 0.5 } else { 0.0 },
@@ -688,7 +695,22 @@ pub fn smooth_blend(
         return Err("smooth blend: nothing solid is left at this voxel_size".into());
     }
     debug_assert!(MeshInvariants::compute(&out).signed_volume > 0.0);
+    if let Some(solid) = exact {
+        out.set_exact_solid(solid);
+    }
     Ok(out)
+}
+
+/// The field of `operands` as one solid, each step measured as this blend measured it: exactly,
+/// or by its triangles.
+fn exact_blend(operands: &[Operand]) -> Option<ExactSolid> {
+    let solid = |o: &Operand| match &o.shape {
+        Shape::Exact(s) => Arc::clone(s),
+        Shape::Triangles(m) => Arc::new(ExactSolid::Facets(Facets::new(Arc::clone(m)))),
+    };
+    let (base, rest) = operands.split_first()?;
+    let steps = rest.iter().filter(|o| !o.paint).map(|o| (o.op, solid(o), o.k)).collect();
+    Some(ExactSolid::Blend(Blend::new(solid(base), steps)))
 }
 
 /// Surface Nets vertex of one cell: the mean of its edge crossings, then Newton steps onto the

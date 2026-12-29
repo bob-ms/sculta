@@ -1,9 +1,11 @@
 //! Solids whose distance has a closed form, remembered by the meshes that tessellate them: spheres
-//! (ellipsoids once scaled), round sweeps, and unions of those. [`crate::smooth_blend`] measures
-//! such a step directly instead of searching its triangles.
+//! (ellipsoids once scaled), round sweeps, unions of those, and smooth blends of those.
+//! [`crate::smooth_blend`] measures such a step directly instead of searching its triangles, so
+//! a blend used as a step of another blend is measured as the field it was meshed from.
 
 use crate::math::Vec3;
 use crate::mesh::PolyMesh;
+use crate::sdf_blend::{combine_sdf, SdfMesh, SmoothBoolOp};
 use std::sync::Arc;
 
 /// An exact description of the solid a mesh tessellates. Attached with
@@ -13,6 +15,130 @@ pub enum ExactSolid {
     Ellipsoid(Ellipsoid),
     Tube(Tube),
     Union(Vec<Arc<ExactSolid>>),
+    /// A smooth blend: the field `smooth_blend` meshed, not the distance to its mesh. Off the
+    /// surface its value is the chain of smooth mins, which a step blending it into something
+    /// else needs: measured from its triangles instead, two lobes blended across a gap lose
+    /// their pull on what they are blended into.
+    Blend(Blend),
+    /// A step of a blend that the blend measured by its triangles. It is only made inside a
+    /// [`Blend`], so that the blend's field is the one it meshed even when a step is no exact solid.
+    Facets(Facets),
+}
+
+/// A mesh measured by its triangles.
+#[derive(Clone)]
+pub struct Facets {
+    mesh: Arc<SdfMesh>,
+}
+
+impl Facets {
+    pub(crate) fn new(mesh: Arc<SdfMesh>) -> Self {
+        Self { mesh }
+    }
+}
+
+impl std::fmt::Debug for Facets {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Facets").field("bounds", &self.mesh.bounds).finish()
+    }
+}
+
+/// A chain of smooth booleans over exact solids, evaluated as one field.
+#[derive(Debug, Clone)]
+pub struct Blend {
+    base: Arc<ExactSolid>,
+    steps: Vec<BlendPart>,
+    /// The signed distance is at least `|p - centre| - radius` everywhere.
+    centre: Vec3,
+    radius: f64,
+}
+
+#[derive(Debug, Clone)]
+struct BlendPart {
+    op: SmoothBoolOp,
+    solid: Arc<ExactSolid>,
+    /// Width of the blend band, as in `smooth_blend`'s operands (twice the radius).
+    k: f64,
+    centre: Vec3,
+    radius: f64,
+}
+
+impl Blend {
+    /// `base` blended with each `(op, solid, k)` in order, as `smooth_blend` evaluates its chain.
+    pub fn new(base: Arc<ExactSolid>, steps: Vec<(SmoothBoolOp, Arc<ExactSolid>, f64)>) -> Self {
+        let steps: Vec<BlendPart> = steps
+            .into_iter()
+            .map(|(op, solid, k)| {
+                let (centre, radius) = solid.ball();
+                BlendPart { op, solid, k, centre, radius }
+            })
+            .collect();
+        // Only unions grow the solid, and each smooth min lowers the field by at most k / 4.
+        let mut balls = vec![base.ball()];
+        let mut bulge = 0.0;
+        for s in &steps {
+            if s.op == SmoothBoolOp::Union {
+                balls.push((s.centre, s.radius));
+                bulge += 0.25 * s.k;
+            }
+        }
+        let (centre, radius) = enclose(&balls);
+        Self { base, steps, centre, radius: radius + bulge }
+    }
+
+    fn signed_dist(&self, p: Vec3) -> f64 {
+        let mut value = self.base.signed_dist(p);
+        for s in &self.steps {
+            // A step a whole band away from the solid so far leaves it as it is.
+            let least = (p - s.centre).len() - s.radius;
+            let idle = match s.op {
+                SmoothBoolOp::Union => least - value >= s.k,
+                SmoothBoolOp::Difference => least + value >= s.k,
+                SmoothBoolOp::Intersection => false,
+            };
+            if !idle {
+                value = combine_sdf(value, s.solid.signed_dist(p), s.op, s.k);
+            }
+        }
+        value
+    }
+
+    /// Only maps that keep distances in proportion (rotations, reflections, uniform scales),
+    /// which scale the field and its blend widths alike.
+    fn mapped(&self, f: &dyn Fn(Vec3) -> Vec3) -> Option<Self> {
+        let s = similarity_scale(f)?;
+        let steps = self
+            .steps
+            .iter()
+            .map(|b| Some((b.op, Arc::new(b.solid.mapped(f)?), b.k * s)))
+            .collect::<Option<Vec<_>>>()?;
+        Some(Self::new(Arc::new(self.base.mapped(f)?), steps))
+    }
+}
+
+/// The scale of `f` when it is a similarity: a turn or reflection, a uniform scale and a move.
+fn similarity_scale(f: &dyn Fn(Vec3) -> Vec3) -> Option<f64> {
+    let o = f(Vec3::ZERO);
+    let [x, y, z] = [Vec3::X, Vec3::Y, Vec3::Z].map(|a| f(a) - o);
+    let s = x.len();
+    let tol = 1e-9 * s * s;
+    let similar = [y.len_sq() - s * s, z.len_sq() - s * s, x.dot(y), y.dot(z), z.dot(x)]
+        .into_iter()
+        .all(|e| e.abs() <= tol);
+    (similar && s.is_finite() && s > 0.0).then_some(s)
+}
+
+/// A ball holding every ball in `balls` (not the smallest one).
+fn enclose(balls: &[(Vec3, f64)]) -> (Vec3, f64) {
+    let mut lo = Vec3::splat(f64::INFINITY);
+    let mut hi = Vec3::splat(f64::NEG_INFINITY);
+    for &(c, r) in balls {
+        lo = lo.min(c - Vec3::splat(r));
+        hi = hi.max(c + Vec3::splat(r));
+    }
+    let centre = (lo + hi) * 0.5;
+    let radius = balls.iter().fold(0.0f64, |m, &(c, r)| m.max((c - centre).len() + r));
+    (centre, radius)
 }
 
 impl ExactSolid {
@@ -51,6 +177,22 @@ impl ExactSolid {
             Self::Union(parts) => parts
                 .iter()
                 .fold(f64::INFINITY, |d, s| d.min(s.signed_dist(p))),
+            Self::Blend(b) => b.signed_dist(p),
+            Self::Facets(f) => f.mesh.signed_dist(p),
+        }
+    }
+
+    /// A ball such that the signed distance is at least `|p - centre| - radius` everywhere.
+    fn ball(&self) -> (Vec3, f64) {
+        match self {
+            Self::Ellipsoid(e) => (e.centre, e.radii.into_iter().fold(0.0, f64::max)),
+            Self::Tube(t) => enclose(&t.frustums.iter().map(|f| (f.middle, f.bound)).collect::<Vec<_>>()),
+            Self::Union(parts) => enclose(&parts.iter().map(|s| s.ball()).collect::<Vec<_>>()),
+            Self::Blend(b) => (b.centre, b.radius),
+            Self::Facets(f) => {
+                let b = &f.mesh.bounds;
+                (b.center(), (b.max - b.min).len() * 0.5)
+            }
         }
     }
 
@@ -64,6 +206,9 @@ impl ExactSolid {
                 .map(|s| s.mapped(f).map(Arc::new))
                 .collect::<Option<Vec<_>>>()
                 .map(Self::Union),
+            Self::Blend(b) => b.mapped(f).map(Self::Blend),
+            // Its triangles stay where they were measured.
+            Self::Facets(_) => None,
         }
     }
 }
@@ -254,14 +399,7 @@ impl Tube {
 
     /// Only maps that keep circles circles: rotations, reflections and uniform scales.
     fn mapped(&self, f: &dyn Fn(Vec3) -> Vec3) -> Option<Self> {
-        let o = f(Vec3::ZERO);
-        let [x, y, z] = [Vec3::X, Vec3::Y, Vec3::Z].map(|a| f(a) - o);
-        let s = x.len();
-        let tol = 1e-9 * s * s;
-        let similar = [y.len_sq() - s * s, z.len_sq() - s * s, x.dot(y), y.dot(z), z.dot(x)]
-            .into_iter()
-            .all(|e| e.abs() <= tol);
-        (similar && s.is_finite() && s > 0.0).then(|| {
+        similarity_scale(f).map(|s| {
             let nodes = self.nodes.iter().map(|&(p, r)| (f(p), r * s)).collect();
             Self::new(nodes, self.closed)
         })
