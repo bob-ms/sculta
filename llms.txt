@@ -68,6 +68,7 @@ cargo build --release
   - `load("path.glb|obj|stl", yup=)` (import mesh or uploaded asset key in `sculta-server`)
 - Pipeline Ops (`mesh | op(...)` or `op(mesh, ...)`):
   - Booleans: `add(b, at=)`, `cut(b, at=)`, `intersect(b)` (batch-accelerated when `at=[...]`)
+  - Smooth SDF: `smooth_add(b, r)`, `smooth_cut(b, r)`, `smooth_intersect(b, r)`; for organic shapes `smooth_blend([("add"|"cut"|"intersect"|"paint", mesh, r), ...], voxel_size=0, color_width=0)` applies many as one field and meshes once (only in the bob-ms/sculta fork)
   - Modeling: `bevel(edges, w, segs=1)` (`vertical|top_rim|bottom_rim|outer_rim|sharp|all`), `shell(t, open_top=true)`, `extrude(faces, d)`, `inset(faces, amt, depth=0)` (`top|bottom|sides|all`), `subsurf(levels=1, crease=false)`, `mirror(x|y|z)`, `pattern_linear(n, step)` / `array(n, step)`, `pattern_radial(n, r=, axis=z)` / `radial(n, r=, axis=z)`, `map_surface(target, mode="project"|"wrap"|"radial", offset=0)`, `decimate(ratio=0.5, faces=)`, `remesh(voxel_size=0.0)`
   - Placement: `move(x,y,z)`, `rot(rx,ry,rz)`, `scale(sx,sy,sz)`, `align(x|y|z, min|center|max, val)`, `on(base, gap=0)`, `align_z0(z)`
   - Materials: `mat(name, color=(r,g,b), metallic=0, roughness=0.5, faces=)` (`color=` is sRGB input, converted to linear RGB on `.glb` export), `color(r,g,b)`

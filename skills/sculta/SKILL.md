@@ -30,6 +30,8 @@ Pure-Rust headless 3D modeling engine (~1.7 MB native / ~0.8 MB WASM). Evaluates
 3. **Multi-part scenes:** Always pass `scene: true` (MCP) or `--scene` (CLI) to export/render all named parts with materials intact—never boolean-merge separate objects just to preview them. Without `--scene`, only the last-modified part exports.
 4. **Key syntax & pitfalls:** `#` starts comments (`//` is floor division; `/* */` unsupported). A list of meshes acts as its boolean union wherever a mesh is expected (`union([a, b])`, `plate | cut(_holes)`). Make through-cutters taller than the target plate, overlap `add()` joins slightly (`0.02`), and apply `bevel()` before `shell()`.
 
+5. **Organic shapes** (characters, heads, fruit, grips): use one `base | smooth_blend([("add"|"cut"|"intersect"|"paint", mesh, r), ...], voxel_size=, color_width=)`, not chained `smooth_add`/`smooth_cut`, which soften detail at every step. Draft with a coarse `voxel_size` and refine it last: one too fine is refused, with the finest size that fits. Load topic `deform` for the details. `smooth_blend` is only in the `bob-ms/sculta` fork: `unknown pipeline op 'smooth_blend'` means the binary is upstream's, as `npx sculta-3d` is.
+
 ## 3. Limits (Know Upfront)
 
 - **Statements / eval:** `4,096` (`1,024` on `sculta-server`)
@@ -94,6 +96,15 @@ _body = cyl(0.5, 1.0, segs=32, z0=0) | shell(0.08, open_top=true)
 _handle = arc_tube(center=(0.48, 0, 0.5), rx=0.26, rz=0.28, start=-85, end=85, r=0.065)
 mug = _body | add(_handle)
   | mat("terracotta", color=(0.72, 0.36, 0.24), metallic=0.0, roughness=0.72)
+```
+
+### Organic Pear (One `smooth_blend` Field: Add, Cut and Paint)
+```sculta
+_skin = sphere(0.5, segs=48, rings=24) | mat("skin", color=(0.72, 0.78, 0.30), roughness=0.55)
+_neck = sphere(0.30, segs=48, rings=24, at=(0, 0, 0.55)) | mat("neck", color=(0.80, 0.74, 0.34), roughness=0.55)
+_dimple = sphere(0.12, at=(0, 0, 0.88))
+_blush = sphere(0.35, at=(0.42, 0, 0.1)) | mat("blush", color=(0.80, 0.34, 0.22), roughness=0.55)
+pear = _skin | smooth_blend([("add", _neck, 0.25), ("cut", _dimple, 0.05), ("paint", _blush, 0)], voxel_size=0.02, color_width=0.12)
 ```
 
 ### Multi-Part Rangefinder Camera (Contoured `fillet2d` + `plane="xz"` + Multi-Material `--scene`)

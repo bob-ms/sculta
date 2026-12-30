@@ -241,7 +241,7 @@ pub fn op_usage_hint(name: &str) -> Option<&'static str> {
         "smooth_add" | "sadd" => Some("smooth_add(other, r, voxel_size=0.0, at=)"),
         "smooth_cut" | "scut" => Some("smooth_cut(other, r, voxel_size=0.0, at=)"),
         "smooth_intersect" | "sintersect" => Some("smooth_intersect(other, r, voxel_size=0.0, at=)"),
-        "smooth_blend" => Some("smooth_blend([(\"add\"|\"cut\"|\"intersect\", mesh, r), ...], voxel_size=0.0, color_width=0.0)"),
+        "smooth_blend" => Some("smooth_blend([(\"add\"|\"cut\"|\"intersect\"|\"paint\", mesh, r), ...], voxel_size=0.0, color_width=0.0)"),
         "rect2d" => Some("rect2d(w, h, at=(0,0), r=0, segs=8)"),
         "circle2d" => Some("circle2d(r, at=(0,0), segs=32)"),
         "ellipse2d" => Some("ellipse2d(rx, ry, at=(0,0), segs=32)"),
@@ -277,7 +277,8 @@ pub fn spec_topic(topic: &str) -> Result<&'static str, String> {
              2. Conformal curved-surface detailing: wrap/project flat detail meshes (knurling, checkering, ribs, bezels, `text3d`, vents) onto curved bodies with `detail | map_surface(target, mode=\"project\"|\"wrap\"|\"radial\", offset=-0.2)` (negative `offset` embeds cleanly for `add`/`cut`).\n\
              3. Functional decomposition & material separation: split real-world assemblies into named sub-parts (body, moving/trim hardware, translucent glass/lenses, fasteners) with distinct `mat(name, color=, metallic=, roughness=)` finishes and `group(\"sub/part\")` hierarchy; use `inst(proto, at=[...], rot=[...])` for repeated screws/pins/ticks.\n\
              4. Clean parametric reuse: define reusable `def` macros, use inline `a if cond else b` and nested/filtered comprehensions `[e for i in range(nx) for j in range(ny) if cond]` for checker grids, serrations, and radial patterns; keep helpers prefixed with `_`.\n\
-             5. 2–3 pass visual refinement (targeted patches): render `--strict --critique --profile visual --scene --view quad --size 1024`, inspect the PNG visually, and patch only the lines that need better proportions, bevels, contacts, or secondary/tertiary detail (do not rewrite the whole file). If `--critique` prints no `lint[...]` lines, lint is already clean (`0` findings) — skip any separate `sculta lint` pass."
+             5. 2–3 pass visual refinement (targeted patches): render `--strict --critique --profile visual --scene --view quad --size 1024`, inspect the PNG visually, and patch only the lines that need better proportions, bevels, contacts, or secondary/tertiary detail (do not rewrite the whole file). If `--critique` prints no `lint[...]` lines, lint is already clean (`0` findings) — skip any separate `sculta lint` pass.\n\
+             6. Organic bodies (characters, heads, fruit, grips): build from spheres and round sweeps in one `base | smooth_blend([(\"add\"|\"cut\"|\"intersect\"|\"paint\", mesh, r), ...], voxel_size=, color_width=)`, not a chain of `smooth_add`/`smooth_cut`; draft with a coarse voxel_size and refine it last (see topic `deform`)."
         ),
         "deform" => Ok(
             "Sculta-Pipe // Deform, Solidify, Surface Mapping & Smooth SDF Blending:\n\
@@ -289,7 +290,10 @@ pub fn spec_topic(topic: &str) -> Result<&'static str, String> {
              - `deform(\"noise\", amount=0.2, scale=1.0, octaves=4, seed=0)` — deterministic fBM normal displacement (accepts `amp=` alias); pair with `noise(x, y=0, z=0, seed=0)` in expressions and `scatter(part, count, seed=0, faces=)` for terrain/rock scatter\n\
              - `map_surface(target, mode=\"project\"|\"wrap\"|\"radial\", dir=\"top\"|\"front\"|\"back\"|(x,y,z), axis=z, offset=0.0, anchor=\"base\"|\"center\"|\"top\", angle=0, span=0, subdivs=0)` — conformally wrap/project flat 3D detail meshes (knurling, checkering, ribs, `text3d`, vents) onto curved target surfaces along smooth outward normals (`wrap` preserves 1:1 arc length when `span=0`, or spans `span` deg; negative `offset` embeds cleanly for `add`/`cut`)\n\
              - `smooth_add(other, r, voxel_size=0)` (`sadd`), `smooth_cut(other, r, voxel_size=0)` (`scut`), `smooth_intersect(other, r, voxel_size=0)` (`sintersect`) — C¹ polynomial SDF smooth-filleted booleans (guaranteed WT=ok NM=0 B=0; preserves materials)\n\
-             - `smooth_blend([(\"add\"|\"cut\"|\"intersect\", mesh, r), ...], voxel_size=0, color_width=0)` — many smooth booleans in order as one field, meshed once: use it for 3+ blends (organic shapes, heads), where chained smooth_add softens detail at every step; voxel_size is honoured exactly or refused; color_width runs the steps' mat() colors into each other over that distance, and with it a (\"paint\", mesh, 0) step colors the skin inside mesh without moving it"
+             - `smooth_blend([(\"add\"|\"cut\"|\"intersect\"|\"paint\", mesh, r), ...], voxel_size=0, color_width=0)` — many smooth booleans in order as one field, meshed once: use it for 3+ blends (organic shapes, heads), where chained smooth_add softens detail at every step\n\
+             \x20\x20- voxel_size: 0 = longest axis / 128; honoured exactly or refused (max 1024 cells per axis, and the part's 200k faces) with the finest size that fits. To go finer, end with an (\"intersect\", region, 0) step: only what it leaves is measured\n\
+             \x20\x20- color_width: runs the steps' mat() colors into each other over that distance; with it, a (\"paint\", mesh, 0) step colors the skin inside mesh without moving it (later steps cover it)\n\
+             \x20\x20- Blend a group first and use the result as a step: it is measured as its own field, not re-meshed. Spheres and round sweeps (moved, rotated, scaled or added) are measured exactly when finely tessellated for the voxel (raise segs if facets show)"
         ),
         "curves" => Ok(
             "Sculta-Pipe // 2D Sketching, 2D Booleans & Curves:\n\
@@ -354,6 +358,7 @@ pub fn spec_topic(topic: &str) -> Result<&'static str, String> {
              - Statements per eval: 4,096 default (1,024 in sculta-server); split across eval calls or use comprehensions/at=[]/inst()\n\
              - Faces per part / prototype: 200,000 max (`subsurf` levels capped at 4; `icosphere` subdiv 0..5 = 20..20,480 faces)\n\
              - Lists, `range()`, `at=[...]`, and boolean batches: 512 items max per call (multi-tool boolean: `tools * placements <= 512`); 8,192 total comprehension steps/eval\n\
+             - `smooth_blend`: 512 steps, 1024 voxels along the longest axis; a voxel_size too fine for that or for the face limit is refused, never coarsened\n\
              - Patterns: `array()` / `radial()` max 256 copies (64 overlapping CSG unions); use `inst(proto, at=[...])` for larger counts\n\
              - Macros & nesting: 16 call depth, 2,048 macro calls/eval, 128 parser levels (~63 nested parens/brackets), 16 MiB string joins/eval\n\
              - Segment ranges: `bevel` segs 1..8; `revolve`/`pipe` segs 3..128; `loft` segs 8..128; `torus` segs 3..96, rings 3..48; `sphere` rings 3..48\n\
